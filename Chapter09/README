@@ -1,0 +1,57 @@
+Compile
+
+## Convert the local.wast to wasm and json with wast2json
+wast2json: https://github.com/WebAssembly/wabt/blob/main/docs/wast2json.md
+
+```shell
+$ wast2json chapter09.wast -o chapter09.json
+```
+
+```shell
+$ wasm-objdump -d -x chapter09.0.wasm
+```
+
+## Debug with aarch64-linux
+```shell
+$ aarch64-linux-gnu-g++ -std=c++17 -Wall -Wextra -O0 -g chapter09_main.cpp -o call
+$ qemu-aarch64 -L /usr/aarch64-linux-gnu ./call
+
+$ qemu-aarch64 -g 2345 -L /usr/aarch64-linux-gnu ./call
+vscode debug(F5)
+```
+
+### Build and test from the repository root
+```shell
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+$ cmake --build build --target call
+ctest --test-dir build --output-on-failure -R chapter09_arm64_gtest
+```
+
+## Tips
+### call_indirect
+In WebAssembly, the `call_indirect` instruction allows calling a function through a table of function references. This is useful for implementing dynamic dispatch or function pointers.
+
+See https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/Instructions/call_indirect
+关键点：
+call_indirect 不只看“是不是函数”，还会做运行时类型检查。
+若 i 越界，或 table[i] 的函数签名和要求的 (type $T/$U) 不一致，会 trap（例如 undefined element / indirect call type mismatch）。
+
+结合这个表：
+| Index | Function | Type |
+|-------|----------|------|
+| 0     | $t1      | $T   |
+| 1     | $t2      | $T   |
+| 2     | $t3      | $T   |
+| 3     | $u1      | $U   |
+| 4     | $u2      | $U   |
+| 5     | $t1      | $T   |
+| 6     | $t3      | $T   |
+
+callt(0) -> $t1 -> 1
+callt(3) -> $u1，类型是 $U，与 $T 不匹配 -> trap
+callu(4) -> $u2 -> 5
+callu(1) -> $t2，与 $U 不匹配 -> trap
+这就是它想验证的核心：间接调用的索引分派 + 类型安全。
+
+
+## References
