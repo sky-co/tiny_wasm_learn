@@ -88,7 +88,7 @@ inline uint64_t WasmCallHelper(uint64_t func_index, const uint64_t *stack_top, u
     for (size_t i = 0; i < arg_count; ++i) {
         const size_t reversed = static_cast<size_t>(arg_count - 1U - i);
         const uint64_t *const arg_ptr =
-            reinterpret_cast<const uint64_t *>(stack_bytes + (reversed * 16U)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+            reinterpret_cast<const uint64_t *>(stack_bytes + (reversed * Slot_Size)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         slots[i] = *arg_ptr;
     }
     return callee.entry(slots.data());
@@ -137,7 +137,7 @@ inline void EmitLoadLocal(std::vector<uint8_t> &out, uint32_t index) {
 }
 
 inline void EmitStoreLocal(std::vector<uint8_t> &out, uint32_t index) {
-    AppendWord(out, 0xF9000001U | (index << 10U)); // str  x1, [x0]
+    AppendWord(out, 0xF9000001U | (index << 10U)); // str  x1, [x0， #index * 8]
 }
 
 inline void EmitMovXImm(std::vector<uint8_t> &out, uint32_t reg, uint64_t imm) {
@@ -201,10 +201,6 @@ inline bool PatchB(std::vector<uint8_t> &out, size_t branch_pos, size_t target_p
     return true;
 }
 
-inline void EmitMovX1Imm(std::vector<uint8_t> &out, uint64_t imm) {
-    EmitMovXImm(out, 1U, imm);
-}
-
 inline void PushStack(std::vector<uint8_t> &out) {
     AppendWord(out, 0xD10043FFU); // sub  sp, sp, #0x10
     AppendWord(out, 0xF90003E1U); // str  x1, [sp]
@@ -216,19 +212,19 @@ inline void EmitLocalGet(std::vector<uint8_t> &out, uint32_t index) {
 }
 
 inline void EmitLocalSet(std::vector<uint8_t> &out, uint32_t index) {
-    AppendWord(out, 0xF94003E1U);
-    AppendWord(out, 0x910043FFU);
+    AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
     EmitStoreLocal(out, index);
 }
 
 inline void EmitLocalTee(std::vector<uint8_t> &out, uint32_t index) {
-    AppendWord(out, 0xF94003E1U);
+    AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
     EmitStoreLocal(out, index);
 }
 
 inline void LoadStack(std::vector<uint8_t> &out) {
     AppendWord(out, 0xF94003E2U); // ldr x2, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #16 -> pop stack
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10 -> pop stack
     AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
 }
 
@@ -243,7 +239,7 @@ inline void EmitAdd(std::vector<uint8_t> &out, vb::OPCode op) {
         AppendWord(out, 0x8B020021U);
     }
 
-    // str x1, [sp]  用原 x 的栈槽保存结果
+    // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
     AppendWord(out, 0xF90003E1U);
 }
 
@@ -258,7 +254,7 @@ inline void EmitSub(std::vector<uint8_t> &out, vb::OPCode op) {
         AppendWord(out, 0xCB020021U);
     }
 
-    // str x1, [sp]  用原 x 的栈槽保存结果
+    // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
     AppendWord(out, 0xF90003E1U);
 }
 
@@ -274,7 +270,7 @@ inline void EmitMul(std::vector<uint8_t> &out, vb::OPCode op) {
         AppendWord(out, 0x9B027C21U);
     }
 
-    // str x1, [sp]  用原 x 的栈槽保存结果
+    // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
     // 写入 w1 同时将 x1 高 32 位清零
     AppendWord(out, 0xF90003E1U);
 }
@@ -283,72 +279,121 @@ inline void CallHelperFun(std::vector<uint8_t> &out, uint64_t fun_addr) {
     // Load the address of the helper function into x16
     EmitMovXImm(out, 16U, fun_addr);
 
-    // Save LR because blr overwrites x30 and this JIT function still needs it on final ret.
-    AppendWord(out, 0xD10043FFU);
-    AppendWord(out, 0xF90003FEU);
+    // Save LR（x30） because blr overwrites x30 and this JIT function still needs it on final ret.
+    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
+    AppendWord(out, 0xF90003FEU); // str x30, [sp]
 
     // blr x16, enter helper function for division
-    AppendWord(out, 0xD63F0200U);
+    AppendWord(out, 0xD63F0200U); // blr x16
 
-    // Restore LR after returning from the helper function
-    AppendWord(out, 0xF94003FEU);
-    AppendWord(out, 0x910043FFU);
+    // Restore LR（x30） after returning from the helper function
+    AppendWord(out, 0xF94003FEU); // ldr x30, [sp]
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
 }
 
 inline void EmitDiv(std::vector<uint8_t> &out, vb::OPCode op) {
     const uint64_t div_kind = static_cast<uint64_t>(op);
-    // Load the division kind into x0
-    EmitMovXImm(out, 0U, div_kind);
 
     // Load the operands to x1 and x2 from the stack.
     LoadStack(out);
+
+    // Save x0 (locals base pointer) across helper call.
+    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
+    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+
+    // Load the division kind into x0
+    EmitMovXImm(out, 0U, div_kind);
 
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmDivHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
     // mov x1, x0
     AppendWord(out, 0xAA0003E1U);
+    // Restore x0 (locals base pointer) after helper call.
+    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
 
-    // str x1, [sp]  用原 x 的栈槽保存结果
+    // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
     AppendWord(out, 0xF90003E1U);
 }
 
-inline void EmitI32LtS(std::vector<uint8_t> &out) {
-    LoadStack(out);
-    // cmp w1, w2
-    AppendWord(out, 0x6B02003FU);
-    // cset w1, lt
-    AppendWord(out, 0x1A9FA7E1U);
-    // str x1, [sp]  用原 x 的栈槽保存结果
-    AppendWord(out, 0xF90003E1U);
+inline uint32_t GetCSetWord32(const CondCode cc) {
+    switch (cc) {
+    case CondCode::NE:
+        return 0x1A9F07E1U;
+    case CondCode::EQ:
+        return 0x1A9F17E1U;
+    case CondCode::CC:
+        return 0x1A9F27E1U;
+    case CondCode::CS:
+        return 0x1A9F37E1U;
+    case CondCode::PL:
+        return 0x1A9F47E1U;
+    case CondCode::MI:
+        return 0x1A9F57E1U;
+    case CondCode::VC:
+        return 0x1A9F67E1U;
+    case CondCode::VS:
+        return 0x1A9F77E1U;
+    case CondCode::LS:
+        return 0x1A9F87E1U;
+    case CondCode::HI:
+        return 0x1A9F97E1U;
+    case CondCode::LT:
+        return 0x1A9FA7E1U;
+    case CondCode::GE:
+        return 0x1A9FB7E1U;
+    case CondCode::LE:
+        return 0x1A9FC7E1U;
+    case CondCode::GT:
+        return 0x1A9FD7E1U;
+    default:
+        UNREACHABLE(0U, "Unsupported Cond Code: " << static_cast<uint16_t>(cc));
+    }
 }
 
-inline void EmitI32GeS(std::vector<uint8_t> &out) {
+inline void EmitCondCompareSet(std::vector<uint8_t> &out, vb::OPCode op, const CondCode cc) {
     LoadStack(out);
-    // cmp w1, w2
-    AppendWord(out, 0x6B02003FU);
-    // cset w1, ge
-    AppendWord(out, 0x1A9FB7E1U);
-    // str x1, [sp]  用原 x 的栈槽保存结果
+    if (op == vb::OPCode::I32_LT_S || op == vb::OPCode::I32_GE_S || op == vb::OPCode::I32_LE_U || op == vb::OPCode::I32_EQ ||
+        op == vb::OPCode::I32_GT_U) {
+        // cmp w1, w2
+        AppendWord(out, 0x6B02003FU);
+        // cset w1, <cc>
+        AppendWord(out, GetCSetWord32(cc));
+    } else if (op == vb::OPCode::I64_LE_U || op == vb::OPCode::I64_EQ || op == vb::OPCode::I64_GT_U) {
+        // cmp x1, x2
+        AppendWord(out, 0xEB02003FU);
+        // cset x1, <cc>
+        AppendWord(out, GetCSetWord32(cc) | 0x80000000U);
+    } else {
+        UNREACHABLE(, "Unsupported opcode for cond compare: " << static_cast<unsigned>(op));
+    }
+
+    // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]） (写回 Wasm 操作数栈)
     AppendWord(out, 0xF90003E1U);
 }
 
 inline void EmitLeU(std::vector<uint8_t> &out, vb::OPCode op) {
-    LoadStack(out);
+    EmitCondCompareSet(out, op, CondCode::LS);
+}
 
-    if (op == vb::OPCode::I32_LE_U) {
-        // cmp w1, w2
-        AppendWord(out, 0x6B02003FU);
-        // cset w1, ls
-        AppendWord(out, 0x1A9F87E1U);
-    } else {
-        // cmp x1, x2
-        AppendWord(out, 0xEB02003FU);
-        // cset x1, ls
-        AppendWord(out, 0x9A9F87E1U);
-    }
+inline void EmitNe(std::vector<uint8_t> &out, vb::OPCode op) {
+    EmitCondCompareSet(out, op, CondCode::NE);
+}
 
-    // str x1, [sp]  用原 x 的栈槽保存结果
-    AppendWord(out, 0xF90003E1U);
+inline void EmitEq(std::vector<uint8_t> &out, vb::OPCode op) {
+    EmitCondCompareSet(out, op, CondCode::EQ);
+}
+
+inline void EmitGtU(std::vector<uint8_t> &out, vb::OPCode op) {
+    EmitCondCompareSet(out, op, CondCode::HI);
+}
+
+inline void EmitLtS(std::vector<uint8_t> &out, vb::OPCode op) {
+    EmitCondCompareSet(out, op, CondCode::LT);
+}
+
+inline void EmitGeS(std::vector<uint8_t> &out, vb::OPCode op) {
+    EmitCondCompareSet(out, op, CondCode::GE);
 }
 
 inline void EmitCtz(std::vector<uint8_t> &out, vb::OPCode op) {
@@ -365,7 +410,7 @@ inline void EmitCtz(std::vector<uint8_t> &out, vb::OPCode op) {
         // clz x1, x1
         AppendWord(out, 0xDAC01021U);
     }
-    // str x1, [sp]  用原 x 的栈槽保存结果
+    // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
     AppendWord(out, 0xF90003E1U);
 }
 
@@ -378,38 +423,6 @@ inline void EmitEqz(std::vector<uint8_t> &out, vb::OPCode op) {
     }
     AppendWord(out, 0x1A9F17E1U); // cset w1, eq
     AppendWord(out, 0xF90003E1U); // str x1, [sp]
-}
-
-inline void EmitEq(std::vector<uint8_t> &out, vb::OPCode op) {
-    LoadStack(out);
-    if (op == vb::OPCode::I32_EQ) {
-        AppendWord(out, 0x6B02003FU); // cmp w1, w2
-    } else if (op == vb::OPCode::I64_EQ) {
-        AppendWord(out, 0xEB02003FU); // cmp x1, x2
-    }
-    AppendWord(out, 0x1A9F17E1U); // cset w1, eq
-    AppendWord(out, 0xF90003E1U); // str x1, [sp]
-}
-
-inline void EmitGtU(std::vector<uint8_t> &out, vb::OPCode op) {
-    LoadStack(out);
-    if (op == vb::OPCode::I32_GT_U) {
-        AppendWord(out, 0x6B02003FU); // cmp w1, w2
-        AppendWord(out, 0x1A9F17E1U); // cset w1, gt
-    } else if (op == vb::OPCode::I64_GT_U) {
-        AppendWord(out, 0xEB02003FU); // cmp x1, x2
-        AppendWord(out, 0x1A9F97E1U); // cset w1, hi
-    }
-
-    AppendWord(out, 0xF90003E1U); // str x1, [sp]
-}
-
-inline size_t EmitLoop(std::vector<uint8_t> &out) {
-    AppendWord(out, 0xB94003E1U); // ldr x1, [sp]
-    AppendWord(out, 0x910043FFU); // mov xzr, x1
-    const size_t branch_pos = out.size();
-    AppendWord(out, 0x34000001U);
-    return branch_pos;
 }
 
 inline size_t EmitIF(std::vector<uint8_t> &out) {
@@ -433,17 +446,19 @@ inline size_t EmitELSE(std::vector<uint8_t> &out, size_t branch_pos) {
 
 inline void EmitStackCleanup(std::vector<uint8_t> &out, size_t slots) {
     while (slots != 0U) {
-        const size_t chunk = slots > 255U ? 255U : slots;
-        // add sp, sp, #(chunk * 16)
-        AppendWord(out, 0x910003FFU | (static_cast<uint32_t>(chunk * 16U) << 10U));
+        const size_t chunk = slots > Max_Chunk_Size ? Max_Chunk_Size : slots;
+        // add sp, sp, #(chunk * Slot_Size) -> MaxSize = Max_Chunk_Size(255) × Slot_Size(16) = 4080
+        AppendWord(out, 0x910003FFU | (static_cast<uint32_t>(chunk * Slot_Size) << 10U));
         slots -= chunk;
     }
 }
 
 inline void EmitReturn(std::vector<uint8_t> &out, const CompiledFunctions &func, size_t stack_depth) {
+    // Empty -> no results
+    // Non empty -> load result into x0 before ret(ldr x0, [sp])
     AppendWord(out, func.results.empty() ? 0xAA1F03E0U : 0xF94003E0U);
     EmitStackCleanup(out, stack_depth);
-    AppendWord(out, 0xD65F03C0U);
+    AppendWord(out, 0xD65F03C0U); // ret
 }
 
 inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFunctions> &functions, const Instruction &instr, size_t &stack_depth) {
@@ -456,16 +471,26 @@ inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFuncti
     const size_t arg_count = callee.params.size();
     const size_t result_count = callee.results.size();
 
-    EmitMovXImm(out, 0U, instr.index);
     AppendWord(out, 0x910003E1U); // mov x1, sp
+    // Save x0 (locals base pointer) across helper call.
+    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
+    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+
+    EmitMovXImm(out, 0U, instr.index);
     EmitMovXImm(out, 2U, arg_count);
 
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmCallHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
+    AppendWord(out, 0xAA0003E3U); // mov x3, x0
+
+    // Restore x0 (locals base pointer) after helper call.
+    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+
     EmitStackCleanup(out, arg_count);
     stack_depth -= arg_count;
     if (result_count != 0U) {
-        AppendWord(out, 0xAA0003E1U); // mov x1, x0
+        AppendWord(out, 0xAA0303E1U); // mov x1, x3
         PushStack(out);
         ++stack_depth;
     }
@@ -492,7 +517,7 @@ inline std::vector<uint8_t> CompileInstructions(const CompiledFunctions &func, c
             break;
         case vb::OPCode::I32_CONST:
         case vb::OPCode::I64_CONST:
-            EmitMovX1Imm(out, static_cast<uint64_t>(instr.immediate));
+            EmitMovXImm(out, 1U, static_cast<uint64_t>(instr.immediate));
             PushStack(out);
             ++stack_depth;
             break;
@@ -524,11 +549,13 @@ inline std::vector<uint8_t> CompileInstructions(const CompiledFunctions &func, c
             --stack_depth;
             break;
         case vb::OPCode::I32_LT_S:
-            EmitI32LtS(out);
+        case vb::OPCode::I64_LT_S:
+            EmitLtS(out, instr.opcode);
             --stack_depth;
             break;
         case vb::OPCode::I32_GE_S:
-            EmitI32GeS(out);
+        case vb::OPCode::I64_GE_S:
+            EmitGeS(out, instr.opcode);
             --stack_depth;
             break;
         case vb::OPCode::I32_LE_U:
@@ -545,9 +572,11 @@ inline std::vector<uint8_t> CompileInstructions(const CompiledFunctions &func, c
             EmitEqz(out, instr.opcode);
             break;
         case vb::OPCode::I32_EQ:
+        case vb::OPCode::I64_EQ:
             EmitEq(out, instr.opcode);
             --stack_depth;
             break;
+        case vb::OPCode::I32_GT_U:
         case vb::OPCode::I64_GT_U:
             EmitGtU(out, instr.opcode);
             --stack_depth;
@@ -683,7 +712,7 @@ inline void BindJITTable(const std::vector<ExpFunc> &exp, const std::vector<Comp
     // Compile each Code-section body, then place that machine code at the JIT
     // entry selected by the same func_index the Export section stored.
     std::vector<std::vector<uint8_t>> machine(module.functions.size());
-    size_t bytes = 16U;
+    size_t bytes = Slot_Size;
     for (size_t i = 0; i < module.functions.size(); ++i) {
         machine[i] = CompileInstructions(module.functions[i], module.functions);
         // 16 Bits alignment

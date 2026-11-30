@@ -8,6 +8,9 @@
 #include "OPCode.hpp"
 #include "executable_buffer.hpp"
 
+constexpr size_t Max_Chunk_Size = 255U;
+constexpr size_t Slot_Size = 16U;
+
 struct Argument {
     std::string type;
     unsigned long long value{}; // NOLINT(google-runtime-int)
@@ -96,3 +99,20 @@ struct CompiledModule {
 };
 
 enum class SectionID : uint16_t { SECTION_CUSTOM = 0x00, SECTION_TYPE = 0x01, SECTION_FUNCTION = 0x03, SECTION_EXPORT = 0x07, SECTION_CODE = 0x0A };
+
+enum class CondCode : uint16_t {
+    NE = 0x0000,
+    EQ = 0x0001,
+    CC = 0x0010,
+    CS = 0x0011,
+    PL = 0x0100,
+    MI = 0x0101,
+    VC = 0x0110,
+    VS = 0x0111,
+    LS = 0x1000,
+    HI = 0x1001,
+    LT = 0x1010,
+    GE = 0x1011,
+    LE = 0x1100,
+    GT = 0x1101,
+};
