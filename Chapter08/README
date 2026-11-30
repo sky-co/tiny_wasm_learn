@@ -28,6 +28,7 @@ ctest --test-dir build --output-on-failure -R chapter08_arm64_gtest
 ```
 
 ## Tips
+### le_u instruction
 In ARM64 (AArch64) assembly, le_u is not a native instruction, so you express an "unsigned less than or equal to" comparison using the ls (Lower or Same) condition code alongside instructions like cmp, b.ls, or cset.
 (Note: le_u is a standard numeric instruction in WebAssembly and intermediate representations like Cranelift/LLVM IR, which compilers lower to ARM64's ls condition).
 See https://developer.mozilla.org/en-US/docs/WebAssembly/Reference/Numeric/le_u
@@ -39,6 +40,10 @@ cmp  x0, x1       // Compare X0 and X1
 cset x2, ls       // X2 = 1 if X0 <= X1 (unsigned), else 0
 ```
 
+## BL & B Instructions
+ARM中使用B,BL指令进行跳转，两者之间的差距在于：BL指令可以实现子程序的返回，B指令无法实现子程序的返回。
+- B指令机器码：0xEA
+- BL指令机器码：0xEB
 
 ## References
 - bl video https://www.youtube.com/watch?v=W1_-fE_PVHI

@@ -48,49 +48,49 @@ add_executable(chapter05_index EXCLUDE_FROM_ALL Chapter05/chapter05_main.cpp)
 if(BUILD_TESTING)
     add_test(
         NAME chapter02_arm64_gtest
-        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter02 local.wast
+        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter02
     )
     set_tests_properties(chapter02_arm64_gtest PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
     add_test(
         NAME chapter03_arm64_gtest
-        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter03 arithmetic.wast
+        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter03
     )
     set_tests_properties(chapter03_arm64_gtest PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
     add_test(
         NAME chapter04_arm64_gtest
-        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter04 if.wast
+        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter04
     )
     set_tests_properties(chapter04_arm64_gtest PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
     add_test(
         NAME chapter05_arm64_gtest
-        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter05 div.wast
+        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter05
     )
     set_tests_properties(chapter05_arm64_gtest PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
     add_test(
         NAME chapter06_arm64_gtest
-        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter06 block.wast
+        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter06
     )
     set_tests_properties(chapter06_arm64_gtest PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
     add_test(
         NAME chapter07_arm64_gtest
-        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter07 loop.wast
+        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter07
     )
     set_tests_properties(chapter07_arm64_gtest PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
     add_test(
         NAME chapter08_arm64_gtest
-        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter08 call.wast
+        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter08
     )
     set_tests_properties(chapter08_arm64_gtest PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
