@@ -40,8 +40,14 @@ class ByteReader {
             case SectionID::SECTION_FUNCTION:
                 ParseFunctionSection(payload_size);
                 break;
+            case SectionID::SECTION_TABLE:
+                ParseTableSection(payload_size);
+                break;
             case SectionID::SECTION_EXPORT:
                 ParseExportSection(payload_size);
+                break;
+            case SectionID::SECTION_ELEMENT:
+                ParseElementSection(payload_size);
                 break;
             case SectionID::SECTION_CODE:
                 ParseCodeSection(payload_size);
@@ -181,7 +187,7 @@ class ByteReader {
             for (uint32_t group = 0; group < local_groups; ++group) {
                 // 一组有几个 local
                 const uint32_t group_count = ReadU32Leb128();
-                ReadU8();
+                std::ignore = ReadU8();
                 local_count += group_count;
             }
 
@@ -197,6 +203,11 @@ class ByteReader {
                 } else if (opcode == vb::OPCode::CALL) {
                     instr.index = ReadU32Leb128();
                     std::cout << " Call opcode " << static_cast<unsigned>(opcode) << " idx " << instr.index;
+                } else if (opcode == vb::OPCode::CALL_INDIRECT) {
+                    instr.index = ReadU32Leb128();
+                    instr.immediate = ReadU8(); // table index for call_indirect
+                    std::cout << " Call_Indirect opcode " << static_cast<unsigned>(opcode) << " signature idx " << instr.index << " table idx "
+                              << instr.immediate;
                 } else if (opcode == vb::OPCode::I32_CONST) {
                     instr.immediate = ReadSignedLeb128(32U);
                 } else if (opcode == vb::OPCode::I64_CONST) {
@@ -307,6 +318,45 @@ class ByteReader {
         SkipTo(section_end);
     }
 
+    void ParseTableSection(size_t payload_size) {
+        const size_t section_end = pos_ + payload_size;
+        const uint32_t tbl_nums = ReadU32Leb128();
+        std::cout << "Table nums: " << tbl_nums << '\n';
+        for (uint32_t i = 0; i < tbl_nums; ++i) {
+            // Parse each table entry here
+            Table tbl;
+            tbl.tbl_kind = ReadU8();
+            tbl.flags = ReadU8();
+            tbl.ini = ReadU32Leb128();
+            tbl.max = ReadU32Leb128();
+            tables_.push_back(tbl);
+        }
+
+        SkipTo(section_end);
+    }
+
+    void ParseElementSection(size_t payload_size) {
+        const size_t section_end = pos_ + payload_size;
+        const uint32_t segments_nums = ReadU32Leb128();
+        std::cout << "Element segments nums: " << segments_nums << '\n';
+        for (uint32_t i = 0; i < segments_nums; ++i) {
+            ElementSegment seg;
+            seg.header.flags = ReadU32Leb128();
+            seg.header.type = ReadU32Leb128();
+            seg.header.init = ReadU32Leb128();
+            std::ignore = ReadU32Leb128(); // end
+
+            const uint32_t elems_num = ReadU32Leb128();
+            seg.function_idx.assign(elems_num, seg.header.init);
+            for (uint32_t idx = 0; idx < elems_num; ++idx) {
+                seg.function_idx[idx] = ReadU32Leb128();
+            }
+            element_segments_.push_back(seg);
+        }
+
+        SkipTo(section_end);
+    }
+
   private:
     std::vector<uint8_t> bytes_;
     size_t pos_;
@@ -314,4 +364,6 @@ class ByteReader {
     std::vector<FuncType> types_;
     std::vector<CompiledFunctions> functions_;
     std::vector<ExpFunc> exports_;
+    std::vector<Table> tables_;
+    std::vector<ElementSegment> element_segments_;
 };

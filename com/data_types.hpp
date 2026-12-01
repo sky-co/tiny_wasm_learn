@@ -55,6 +55,24 @@ struct ExpFunc {
     uint32_t idx = 0;
 };
 
+struct Table {
+    uint8_t tbl_kind = 0;
+    uint8_t flags = 0;
+    uint32_t ini = 0;
+    uint32_t max = 0;
+};
+
+struct SegmentHeader {
+    uint32_t flags = 0;
+    uint32_t type = 0;
+    uint32_t init = 0;
+};
+
+struct ElementSegment {
+    SegmentHeader header;
+    std::vector<uint32_t> function_idx;
+};
+
 struct Instruction {
     vb::OPCode opcode = vb::OPCode::UNREACHABLE;
     uint32_t index = 0;
@@ -98,7 +116,15 @@ struct CompiledModule {
     ExecutableBuffer code;
 };
 
-enum class SectionID : uint16_t { SECTION_CUSTOM = 0x00, SECTION_TYPE = 0x01, SECTION_FUNCTION = 0x03, SECTION_EXPORT = 0x07, SECTION_CODE = 0x0A };
+enum class SectionID : uint16_t {
+    SECTION_CUSTOM = 0x00,
+    SECTION_TYPE = 0x01,
+    SECTION_FUNCTION = 0x03,
+    SECTION_EXPORT = 0x07,
+    SECTION_CODE = 0x0A,
+    SECTION_TABLE = 0x04,
+    SECTION_ELEMENT = 0x09
+};
 
 enum class CondCode : uint16_t {
     NE = 0x0000,

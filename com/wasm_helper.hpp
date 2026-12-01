@@ -426,11 +426,11 @@ inline void EmitEqz(std::vector<uint8_t> &out, vb::OPCode op) {
 }
 
 inline size_t EmitIF(std::vector<uint8_t> &out) {
-    AppendWord(out, 0xB94003E1U);
-    AppendWord(out, 0x910043FFU);
+    AppendWord(out, 0xB94003E1U); // ldr w1, [sp]
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
     const size_t branch_pos = out.size();
     // cbz w1, <else_or_end_if>; imm19 is patched after the else/end target is known.
-    AppendWord(out, 0x34000001U);
+    AppendWord(out, 0x34000001U); // cbz w1, 0x0
     return branch_pos;
 }
 
@@ -522,6 +522,7 @@ inline std::vector<uint8_t> CompileInstructions(const CompiledFunctions &func, c
             ++stack_depth;
             break;
         case vb::OPCode::CALL:
+        case vb::OPCode::CALL_INDIRECT:
             if (!EmitCall(out, functions, instr, stack_depth)) {
                 return {};
             }
@@ -593,11 +594,11 @@ inline std::vector<uint8_t> CompileInstructions(const CompiledFunctions &func, c
             if (instr.opcode == vb::OPCode::LOOP) {
                 loop_head_pos = out.size();
             }
-            if (instr.immediate != 0x40 && instr.immediate != -64 && instr.immediate != 0x7F && instr.immediate != 0x7E) {
+            if (instr.immediate != 0x40) {
                 std::cout << "unsupported control block type" << '\n';
                 return {};
             }
-            const size_t results = (instr.immediate == 0x40 || instr.immediate == -64) ? 0U : 1U;
+            const size_t results = (instr.immediate == 0x40) ? 0U : 1U;
             control_stack.push_back(ControlContext{instr.opcode, stack_depth, results, branch_pos, static_cast<size_t>(-1), loop_head_pos, {}});
             break;
         }

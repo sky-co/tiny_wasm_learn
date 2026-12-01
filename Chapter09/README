@@ -13,17 +13,17 @@ $ wasm-objdump -d -x chapter09.0.wasm
 
 ## Debug with aarch64-linux
 ```shell
-$ aarch64-linux-gnu-g++ -std=c++17 -Wall -Wextra -O0 -g chapter09_main.cpp -o call
-$ qemu-aarch64 -L /usr/aarch64-linux-gnu ./call
+$ aarch64-linux-gnu-g++ -std=c++17 -Wall -Wextra -O0 -g chapter09_main.cpp -o call_indirect
+$ qemu-aarch64 -L /usr/aarch64-linux-gnu ./call_indirect
 
-$ qemu-aarch64 -g 2345 -L /usr/aarch64-linux-gnu ./call
+$ qemu-aarch64 -g 2345 -L /usr/aarch64-linux-gnu ./call_indirect
 vscode debug(F5)
 ```
 
 ### Build and test from the repository root
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-$ cmake --build build --target call
+$ cmake --build build --target call_indirect
 ctest --test-dir build --output-on-failure -R chapter09_arm64_gtest
 ```
 
