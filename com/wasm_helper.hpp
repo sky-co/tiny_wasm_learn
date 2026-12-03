@@ -11,11 +11,7 @@
 #include "data_types.hpp"
 #include "json_helper.hpp"
 
-enum class TrapCode : int {
-    None = 0,
-    IntegerDivideByZero = 1,
-    IntegerOverflow = 2,
-};
+enum class TrapCode : int { None = 0, IntegerDivideByZero = 1, IntegerOverflow = 2, TableOutOfBounds = 3, TypeMismatch = 4, Unreachable = 5 };
 
 inline thread_local std::jmp_buf *g_wasm_trap_env = nullptr;
 inline thread_local const CompiledModule *g_active_module = nullptr;
@@ -63,7 +59,7 @@ inline uint64_t WasmDivHelper(uint64_t op, uint64_t lhs, uint64_t rhs) {
         return div<uint64_t>(lhs, rhs);
     }
 
-    RaiseTrap(TrapCode::IntegerOverflow);
+    RaiseTrap(TrapCode::Unreachable);
     UNREACHABLE(, "Unsupported opcode: " << static_cast<uint8_t>(div_kind));
 }
 
@@ -79,6 +75,43 @@ inline uint64_t WasmCallHelper(uint64_t func_index, const uint64_t *stack_top, u
     }
     if (arg_count != callee.params.size()) {
         std::cout << "call arity mismatch target " << func_index << " expected " << callee.params.size() << " got " << arg_count << '\n';
+        std::abort();
+    }
+
+    const uint32_t slot_count = (callee.slot_count == 0U) ? 1U : callee.slot_count;
+    std::vector<uint64_t> slots(slot_count, 0U);
+    const uint8_t *const stack_bytes = reinterpret_cast<const uint8_t *>(stack_top); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    for (size_t i = 0; i < arg_count; ++i) {
+        const size_t reversed = static_cast<size_t>(arg_count - 1U - i);
+        const uint64_t *const arg_ptr =
+            reinterpret_cast<const uint64_t *>(stack_bytes + (reversed * Slot_Size)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        slots[i] = *arg_ptr;
+    }
+    return callee.entry(slots.data());
+}
+
+inline uint64_t WasmCallIndirectHelper([[maybe_unused]] uint64_t type_idx, uint64_t tbl_idx, const uint64_t *stack_top, uint64_t arg_count) {
+    if (g_active_module == nullptr) {
+        std::cout << "Null pointer for active module " << '\n';
+        std::abort();
+    }
+
+    if (tbl_idx >= g_active_module->elements.size()) {
+        RaiseTrap(TrapCode::TableOutOfBounds);
+    }
+
+    // if (g_active_module->elements[tbl_idx].type_index != type_idx) {
+    //     RaiseTrap(TrapCode::TypeMismatch);
+    // }
+
+    const uint64_t fun_index = g_active_module->elements[tbl_idx].fun_idx;
+    const JitFunc &callee = g_active_module->entries[fun_index];
+    if (callee.entry == nullptr) {
+        std::cout << "call target has no jit entry " << fun_index << '\n';
+        std::abort();
+    }
+    if (arg_count != callee.params.size()) {
+        std::cout << "call arity mismatch target " << fun_index << " expected " << callee.params.size() << " got " << arg_count << '\n';
         std::abort();
     }
 
@@ -471,7 +504,7 @@ inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFuncti
     const size_t arg_count = callee.params.size();
     const size_t result_count = callee.results.size();
 
-    AppendWord(out, 0x910003E1U); // mov x1, sp
+    AppendWord(out, 0x910003E1U); // mov x1, sp -> store stack top address into x1
     // Save x0 (locals base pointer) across helper call.
     AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
     AppendWord(out, 0xF90003E0U); // str x0, [sp]
@@ -497,7 +530,48 @@ inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFuncti
     return true;
 }
 
-inline std::vector<uint8_t> CompileInstructions(const CompiledFunctions &func, const std::vector<CompiledFunctions> &functions) {
+inline bool EmitCallIndirect(std::vector<uint8_t> &out, const std::vector<CompiledFunctions> &functions, const Instruction &instr,
+                             size_t &stack_depth) {
+    if (instr.immediate < 0 || static_cast<uint64_t>(instr.immediate) >= functions.size()) {
+        std::cout << "invalid call function index " << instr.immediate << '\n';
+        return false;
+    }
+
+    const CompiledFunctions &callee = functions[instr.immediate];
+    const size_t arg_count = callee.params.size();
+    const size_t result_count = callee.results.size();
+
+    AppendWord(out, 0xF94003E1U); // ldr x1, [sp] -> load table index from stack top into x1
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10 -> pop table index from stack
+    AppendWord(out, 0x910003E2U); // mov x2, sp -> pass argument stack top pointer in x2
+
+    // Save x0 (locals base pointer) across helper call.
+    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
+    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+
+    EmitMovXImm(out, 0U, instr.index);                                       // load signature index(type index) into x0
+    EmitMovXImm(out, 3U, arg_count);                                         // load argument count into x3
+    CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmCallIndirectHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+
+    AppendWord(out, 0xAA0003E3U); // mov x3, x0
+
+    // Restore x0 (locals base pointer) after helper call.
+    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+
+    EmitStackCleanup(out, arg_count);
+    stack_depth -= (arg_count + 1U);
+    if (result_count != 0U) {
+        AppendWord(out, 0xAA0303E1U); // mov x1, x3
+        PushStack(out);
+        ++stack_depth;
+    }
+    return true;
+}
+
+inline std::vector<uint8_t> CompileInstructions(size_t module_func_idx, const CompiledModule &module) {
+    const CompiledFunctions &func = module.functions[module_func_idx];
+
     std::vector<uint8_t> out;
     std::vector<ControlContext> control_stack;
     size_t stack_depth = 0U;
@@ -522,8 +596,12 @@ inline std::vector<uint8_t> CompileInstructions(const CompiledFunctions &func, c
             ++stack_depth;
             break;
         case vb::OPCode::CALL:
+            if (!EmitCall(out, module.functions, instr, stack_depth)) {
+                return {};
+            }
+            break;
         case vb::OPCode::CALL_INDIRECT:
-            if (!EmitCall(out, functions, instr, stack_depth)) {
+            if (!EmitCallIndirect(out, module.functions, instr, stack_depth)) {
                 return {};
             }
             break;
@@ -702,12 +780,18 @@ inline std::vector<uint8_t> CompileInstructions(const CompiledFunctions &func, c
     return out;
 }
 
-inline void BindJITTable(const std::vector<ExpFunc> &exp, const std::vector<CompiledFunctions> &com, CompiledModule &module) {
-    module.functions = com;
+inline void BindJITTable(const ByteReader &br, CompiledModule &module) {
+    module.functions = br.GetCompiledFunctions();
+    const std::vector<ExpFunc> &exp = br.GetExportedFunctions();
     for (const ExpFunc &item : exp) {
         if (item.kind == 0U && item.idx < module.functions.size()) {
             module.functions[item.idx].name = item.name;
         }
+    }
+
+    const std::vector<uint32_t> &element_functions = br.GetElementFunctions();
+    for (size_t i = 0; i < module.functions.size(); ++i) {
+        module.elements.push_back({element_functions[i], module.functions[i].type_index});
     }
 
     // Compile each Code-section body, then place that machine code at the JIT
@@ -715,7 +799,7 @@ inline void BindJITTable(const std::vector<ExpFunc> &exp, const std::vector<Comp
     std::vector<std::vector<uint8_t>> machine(module.functions.size());
     size_t bytes = Slot_Size;
     for (size_t i = 0; i < module.functions.size(); ++i) {
-        machine[i] = CompileInstructions(module.functions[i], module.functions);
+        machine[i] = CompileInstructions(i, module);
         // 16 Bits alignment
         bytes += (machine[i].size() + 15U) & ~15U;
     }
@@ -772,7 +856,7 @@ inline CompiledModule ParseWasm(const std::string &file_path) {
     br.ParseSections();
 
     // Bind to machine code
-    BindJITTable(br.GetExportedFunctions(), br.GetCompiledFunctions(), module);
+    BindJITTable(br, module);
 
     return module;
 }

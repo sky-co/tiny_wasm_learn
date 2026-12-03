@@ -70,7 +70,7 @@ struct SegmentHeader {
 
 struct ElementSegment {
     SegmentHeader header;
-    std::vector<uint32_t> function_idx;
+    std::vector<uint32_t> functions_idx;
 };
 
 struct Instruction {
@@ -82,6 +82,7 @@ struct Instruction {
 struct CompiledFunctions {
     std::string name;
     uint32_t decl_cnt = 0;
+    uint32_t type_index = 0;
     std::vector<WasmValueType> params;
     std::vector<WasmValueType> results;
     std::vector<Instruction> body;
@@ -102,18 +103,23 @@ struct ControlContext {
 using JitEntry = uint64_t (*)(uint64_t *slots);
 
 struct JitFunc {
-    std::vector<WasmValueType> params;
-    std::vector<WasmValueType> results;
-    uint32_t slot_count = 0;
-    JitEntry entry = nullptr;
+    std::vector<WasmValueType> params;  // function parameters
+    std::vector<WasmValueType> results; // function results
+    uint32_t slot_count = 0;            // number of 64-bit slots required for parameters and locals
+    JitEntry entry = nullptr;           // JIT entry
 };
 
+struct CallFunction {
+    uint32_t fun_idx;
+    uint32_t type_index = 0;
+};
 struct CompiledModule {
-    std::string file_name;
-    std::vector<CompiledFunctions> functions;
-    std::vector<JitFunc> entries;
-    std::unordered_map<std::string, uint32_t> exports;
-    ExecutableBuffer code;
+    std::string file_name;                             // source file name
+    std::vector<CompiledFunctions> functions;          // compiled functions
+    std::vector<JitFunc> entries;                      // JIT compiled function entries
+    std::unordered_map<std::string, uint32_t> exports; // <export name, function index>
+    std::vector<CallFunction> elements;                // <function index, type index>
+    ExecutableBuffer code;                             // machine code buffer for JIT compiled functions
 };
 
 enum class SectionID : uint16_t {

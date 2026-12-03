@@ -59,12 +59,16 @@ class ByteReader {
         }
     }
 
-    const std::vector<CompiledFunctions> &GetCompiledFunctions() {
+    const std::vector<CompiledFunctions> &GetCompiledFunctions() const {
         return functions_;
     }
 
-    const std::vector<ExpFunc> &GetExportedFunctions() {
+    const std::vector<ExpFunc> &GetExportedFunctions() const {
         return exports_;
+    }
+
+    const std::vector<uint32_t> &GetElementFunctions() const {
+        return element_segments_[0].functions_idx;
     }
 
   private:
@@ -142,6 +146,7 @@ class ByteReader {
             if (type_index < types_.size()) {
                 functions_[i].params = types_[type_index].params;
                 functions_[i].results = types_[type_index].results;
+                functions_[i].type_index = type_index;
             }
         }
 
@@ -204,8 +209,8 @@ class ByteReader {
                     instr.index = ReadU32Leb128();
                     std::cout << " Call opcode " << static_cast<unsigned>(opcode) << " idx " << instr.index;
                 } else if (opcode == vb::OPCode::CALL_INDIRECT) {
-                    instr.index = ReadU32Leb128();
-                    instr.immediate = ReadU8(); // table index for call_indirect
+                    instr.index = ReadU32Leb128(); // signature index(type index)
+                    instr.immediate = ReadU8();    // table index for call_indirect
                     std::cout << " Call_Indirect opcode " << static_cast<unsigned>(opcode) << " signature idx " << instr.index << " table idx "
                               << instr.immediate;
                 } else if (opcode == vb::OPCode::I32_CONST) {
@@ -347,9 +352,9 @@ class ByteReader {
             std::ignore = ReadU32Leb128(); // end
 
             const uint32_t elems_num = ReadU32Leb128();
-            seg.function_idx.assign(elems_num, seg.header.init);
+            seg.functions_idx.assign(elems_num, seg.header.init);
             for (uint32_t idx = 0; idx < elems_num; ++idx) {
-                seg.function_idx[idx] = ReadU32Leb128();
+                seg.functions_idx[idx] = ReadU32Leb128();
             }
             element_segments_.push_back(seg);
         }
