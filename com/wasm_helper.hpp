@@ -203,39 +203,19 @@ inline void EmitMovXImm(std::vector<uint8_t> &out, uint32_t reg, uint64_t imm) {
 }
 
 inline bool PatchCBZW1(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos) {
-    if (branch_pos + 4U > out.size()) {
-        return false;
-    }
     const int64_t delta = static_cast<int64_t>(target_pos) - static_cast<int64_t>(branch_pos);
-    if ((delta % 4) != 0) {
-        return false;
-    }
     const int64_t imm19_signed = delta / 4;
-    if (imm19_signed < -262144LL || imm19_signed > 262143LL) {
-        return false;
-    }
-
     const uint32_t imm19 = static_cast<uint32_t>(imm19_signed) & 0x7FFFFU;
     const uint32_t word = 0x34000001U | (imm19 << 5U);
-    for (size_t byte_index = 0; byte_index < 4U; ++byte_index) {
+    for (size_t byte_index = 0U; byte_index < 4U; ++byte_index) {
         out[branch_pos + byte_index] = static_cast<uint8_t>(word >> (byte_index * 8U));
     }
     return true;
 }
 
 inline bool PatchB(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos) {
-    if (branch_pos + 4U > out.size()) {
-        return false;
-    }
     const int64_t delta = static_cast<int64_t>(target_pos) - static_cast<int64_t>(branch_pos);
-    if ((delta % 4) != 0) {
-        return false;
-    }
     const int64_t imm26_signed = delta / 4;
-    if (imm26_signed < -33554432LL || imm26_signed > 33554431LL) {
-        return false;
-    }
-
     const uint32_t imm26 = static_cast<uint32_t>(imm26_signed) & 0x3FFFFFFU;
     const uint32_t word = 0x14000000U | imm26;
     for (size_t byte_index = 0; byte_index < 4U; ++byte_index) {
@@ -479,7 +459,7 @@ inline size_t EmitIF(std::vector<uint8_t> &out) {
 inline size_t EmitELSE(std::vector<uint8_t> &out, size_t branch_pos) {
     const size_t jump_to_end_pos = out.size();
     // b <end_if>; imm26 is patched at END when the end_if address is known.
-    AppendWord(out, 0x14000000U);
+    AppendWord(out, 0x14000000U); // b 0x0
     if (!PatchCBZW1(out, branch_pos, out.size())) {
         return static_cast<size_t>(-1);
     }
