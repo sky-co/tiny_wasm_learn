@@ -1,0 +1,34 @@
+Compile
+
+## Convert the local.wast to wasm and json with wast2json
+wast2json: https://github.com/WebAssembly/wabt/blob/main/docs/wast2json.md
+
+```shell
+$ wast2json chapter10.wast -o chapter10.json
+```
+
+```shell
+$ wasm-objdump -d -x chapter10.0.wasm
+```
+
+## Debug with aarch64-linux
+```shell
+$ aarch64-linux-gnu-g++ -std=c++17 -Wall -Wextra -O0 -g chapter10_main.cpp -o global
+$ qemu-aarch64 -L /usr/aarch64-linux-gnu ./global
+
+$ qemu-aarch64 -g 2345 -L /usr/aarch64-linux-gnu ./global
+vscode debug(F5)
+```
+
+### Build and test from the repository root
+```shell
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+$ cmake --build build --target global
+ctest --test-dir build --output-on-failure -R chapter10_arm64_gtest
+```
+
+## Tips
+
+
+
+## References

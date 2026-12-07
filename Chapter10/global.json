@@ -1,0 +1,9 @@
+{"source_filename": "/home/q491938/work_space/tiny_wasm_learn/Chapter10/global.wast",
+ "commands": [
+  {"type": "module", "line": 1, "filename": "global.0.wasm"}, 
+  {"type": "assert_return", "line": 17, "action": {"type": "invoke", "field": "get-a", "args": []}, "expected": [{"type": "i32", "value": "4294967294"}]}, 
+  {"type": "assert_return", "line": 18, "action": {"type": "invoke", "field": "get-b", "args": []}, "expected": [{"type": "i64", "value": "18446744073709551611"}]}, 
+  {"type": "assert_return", "line": 19, "action": {"type": "invoke", "field": "get-x", "args": []}, "expected": [{"type": "i32", "value": "4294967284"}]}, 
+  {"type": "assert_return", "line": 20, "action": {"type": "invoke", "field": "get-y", "args": []}, "expected": [{"type": "i64", "value": "18446744073709551601"}]}, 
+  {"type": "assert_return", "line": 22, "action": {"type": "invoke", "field": "set-x", "args": [{"type": "i32", "value": "6"}]}, "expected": []}, 
+  {"type": "assert_return", "line": 23, "action": {"type": "invoke", "field": "set-y", "args": [{"type": "i64", "value": "7"}]}, "expected": []}]}
