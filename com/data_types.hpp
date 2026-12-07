@@ -109,16 +109,12 @@ struct JitFunc {
     JitEntry entry = nullptr;           // JIT entry
 };
 
-struct CallFunction {
-    uint32_t fun_idx;
-    uint32_t type_index = 0;
-};
 struct CompiledModule {
     std::string file_name;                             // source file name
     std::vector<CompiledFunctions> functions;          // compiled functions
     std::vector<JitFunc> entries;                      // JIT compiled function entries
     std::unordered_map<std::string, uint32_t> exports; // <export name, function index>
-    std::vector<CallFunction> elements;                // <function index, type index>
+    std::vector<uint32_t> elements;                    // <function index>
     ExecutableBuffer code;                             // machine code buffer for JIT compiled functions
 };
 

@@ -90,7 +90,7 @@ inline uint64_t WasmCallHelper(uint64_t func_index, const uint64_t *stack_top, u
     return callee.entry(slots.data());
 }
 
-inline uint64_t WasmCallIndirectHelper([[maybe_unused]] uint64_t type_idx, uint64_t tbl_idx, const uint64_t *stack_top, uint64_t arg_count) {
+inline uint64_t WasmCallIndirectHelper(uint64_t arg_count, uint64_t tbl_idx, const uint64_t *stack_top) {
     if (g_active_module == nullptr) {
         std::cout << "Null pointer for active module " << '\n';
         std::abort();
@@ -100,11 +100,21 @@ inline uint64_t WasmCallIndirectHelper([[maybe_unused]] uint64_t type_idx, uint6
         RaiseTrap(TrapCode::TableOutOfBounds);
     }
 
-    // if (g_active_module->elements[tbl_idx].type_index != type_idx) {
-    //     RaiseTrap(TrapCode::TypeMismatch);
-    // }
+    const uint64_t fun_index = g_active_module->elements[tbl_idx];
+    if (fun_index >= g_active_module->functions.size() || fun_index >= g_active_module->entries.size()) {
+        std::cout << "invalid table function index " << fun_index << '\n';
+        RaiseTrap(TrapCode::TableOutOfBounds);
+    }
 
-    const uint64_t fun_index = g_active_module->elements[tbl_idx].fun_idx;
+    const CompiledFunctions &target_func = g_active_module->functions[fun_index];
+    for (const CompiledFunctions &func : g_active_module->functions) {
+        // check the function type mismatch with function signature
+        if (target_func.params != func.params || target_func.results != func.results) {
+            RaiseTrap(TrapCode::TypeMismatch);
+        }
+        break;
+    }
+
     const JitFunc &callee = g_active_module->entries[fun_index];
     if (callee.entry == nullptr) {
         std::cout << "call target has no jit entry " << fun_index << '\n';
@@ -244,15 +254,14 @@ inline void EmitLocalGet(std::vector<uint8_t> &out, uint32_t index) {
     PushStack(out);
 }
 
-inline void EmitLocalSet(std::vector<uint8_t> &out, uint32_t index) {
-    AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
-    EmitStoreLocal(out, index);
-}
-
 inline void EmitLocalTee(std::vector<uint8_t> &out, uint32_t index) {
     AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
-    EmitStoreLocal(out, index);
+    EmitStoreLocal(out, index);   // store x1 into the local variable at the given index
+}
+
+inline void EmitLocalSet(std::vector<uint8_t> &out, uint32_t index) {
+    EmitLocalTee(out, index);
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
 }
 
 inline void LoadStack(std::vector<uint8_t> &out) {
@@ -549,8 +558,7 @@ inline bool EmitCallIndirect(std::vector<uint8_t> &out, const std::vector<Compil
     AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
     AppendWord(out, 0xF90003E0U); // str x0, [sp]
 
-    EmitMovXImm(out, 0U, instr.index);                                       // load signature index(type index) into x0
-    EmitMovXImm(out, 3U, arg_count);                                         // load argument count into x3
+    EmitMovXImm(out, 0U, arg_count);                                         // load argument count into x3
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmCallIndirectHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
     AppendWord(out, 0xAA0003E3U); // mov x3, x0
@@ -672,11 +680,15 @@ inline std::vector<uint8_t> CompileInstructions(size_t module_func_idx, const Co
             if (instr.opcode == vb::OPCode::LOOP) {
                 loop_head_pos = out.size();
             }
-            if (instr.immediate != 0x40) {
+            size_t results = 0U;
+            if (instr.immediate == 0x40) {
+                results = 0U;
+            } else if (instr.immediate == static_cast<int64_t>(WasmValueType::I32) || instr.immediate == static_cast<int64_t>(WasmValueType::I64)) {
+                results = 1U;
+            } else {
                 std::cout << "unsupported control block type" << '\n';
                 return {};
             }
-            const size_t results = (instr.immediate == 0x40) ? 0U : 1U;
             control_stack.push_back(ControlContext{instr.opcode, stack_depth, results, branch_pos, static_cast<size_t>(-1), loop_head_pos, {}});
             break;
         }
@@ -789,9 +801,14 @@ inline void BindJITTable(const ByteReader &br, CompiledModule &module) {
         }
     }
 
+    module.elements.clear();
     const std::vector<uint32_t> &element_functions = br.GetElementFunctions();
-    for (size_t i = 0; i < module.functions.size(); ++i) {
-        module.elements.push_back({element_functions[i], module.functions[i].type_index});
+    for (const auto &fun_idx : element_functions) {
+        if (fun_idx >= module.functions.size()) {
+            std::cout << "invalid element function index " << fun_idx << '\n';
+        } else {
+            module.elements.push_back(fun_idx);
+        }
     }
 
     // Compile each Code-section body, then place that machine code at the JIT

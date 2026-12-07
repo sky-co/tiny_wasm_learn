@@ -68,6 +68,10 @@ class ByteReader {
     }
 
     const std::vector<uint32_t> &GetElementFunctions() const {
+        static const std::vector<uint32_t> empty_functions;
+        if (element_segments_.empty()) {
+            return empty_functions;
+        }
         return element_segments_[0].functions_idx;
     }
 
@@ -333,7 +337,7 @@ class ByteReader {
             tbl.tbl_kind = ReadU8();
             tbl.flags = ReadU8();
             tbl.ini = ReadU32Leb128();
-            tbl.max = ReadU32Leb128();
+            // tbl.max = ReadU32Leb128();
             tables_.push_back(tbl);
         }
 

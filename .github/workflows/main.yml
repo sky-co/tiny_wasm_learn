@@ -34,6 +34,8 @@ jobs:
         run: ctest --test-dir build --output-on-failure -R chapter07_arm64_gtest
       - name: Run Chapter08 Arm64 gtest
         run: ctest --test-dir build --output-on-failure -R chapter08_arm64_gtest
+      - name: Run Chapter09 Arm64 gtest
+        run: ctest --test-dir build --output-on-failure -R chapter09_arm64_gtest
       - name: Clang-tidy Check
         id: clang_tidy
         if: ${{ always() }}

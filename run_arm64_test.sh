@@ -19,8 +19,9 @@ declare -A chapter_wast_map=(
     ["Chapter06"]="block.wast"
     ["Chapter07"]="loop.wast"
     ["Chapter08"]="call.wast"
+    ["Chapter09"]="call_indirect.wast"
 )
-chapter_order=(Chapter02 Chapter03 Chapter04 Chapter05 Chapter06 Chapter07 Chapter08)
+chapter_order=(Chapter02 Chapter03 Chapter04 Chapter05 Chapter06 Chapter07 Chapter08 Chapter09)
 
 if [[ -n "${GTEST_SOURCE_DIR:-}" ]]; then
     gtest_source_dir="$GTEST_SOURCE_DIR"
@@ -87,10 +88,31 @@ run_single_chapter() {
 }
 
 if [[ $# -eq 1 && "$1" == "all" ]]; then
+    failed_chapters=()
+    passed_chapters=()
+    chapter_summary=()
     for chapter in "${chapter_order[@]}"; do
         printf '=== Running %s (%s) ===\n' "$chapter" "${chapter_wast_map[$chapter]}"
-        run_single_chapter "$chapter" "${chapter_wast_map[$chapter]}"
+        if ! run_single_chapter "$chapter" "${chapter_wast_map[$chapter]}"; then
+            failed_chapters+=("$chapter")
+            chapter_summary+=("$chapter: FAIL")
+            printf '*** %s failed ***\n' "$chapter" >&2
+        else
+            passed_chapters+=("$chapter")
+            chapter_summary+=("$chapter: PASS")
+        fi
     done
+    printf '\n=== Chapter Test Summary ===\n'
+    for result in "${chapter_summary[@]}"; do
+        printf '%s\n' "$result"
+    done
+    printf 'Total: %d, Passed: %d, Failed: %d\n' \
+        "${#chapter_order[@]}" "${#passed_chapters[@]}" "${#failed_chapters[@]}"
+    if [[ ${#failed_chapters[@]} -gt 0 ]]; then
+        printf '\nFailed chapters (%d): %s\n' "${#failed_chapters[@]}" "${failed_chapters[*]}" >&2
+        exit 1
+    fi
+    printf '\nAll chapters passed.\n'
     exit 0
 fi
 

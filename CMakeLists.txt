@@ -91,8 +91,16 @@ if(BUILD_TESTING)
     add_test(
         NAME chapter08_arm64_gtest
         COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter08
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     )
     set_tests_properties(chapter08_arm64_gtest PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+    add_test(
+        NAME chapter09_arm64_gtest
+        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter09
+    )
+    set_tests_properties(chapter09_arm64_gtest PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
 endif()
