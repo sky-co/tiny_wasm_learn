@@ -20,8 +20,9 @@ declare -A chapter_wast_map=(
     ["Chapter07"]="loop.wast"
     ["Chapter08"]="call.wast"
     ["Chapter09"]="call_indirect.wast"
+    ["Chapter10"]="global.wast"
 )
-chapter_order=(Chapter02 Chapter03 Chapter04 Chapter05 Chapter06 Chapter07 Chapter08 Chapter09)
+chapter_order=(Chapter02 Chapter03 Chapter04 Chapter05 Chapter06 Chapter07 Chapter08 Chapter09 Chapter10)
 
 if [[ -n "${GTEST_SOURCE_DIR:-}" ]]; then
     gtest_source_dir="$GTEST_SOURCE_DIR"

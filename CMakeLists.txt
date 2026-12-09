@@ -103,6 +103,13 @@ if(BUILD_TESTING)
     set_tests_properties(chapter09_arm64_gtest PROPERTIES
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
+    add_test(
+        NAME chapter10_arm64_gtest
+        COMMAND bash "${CMAKE_SOURCE_DIR}/run_arm64_test.sh" Chapter10
+    )
+    set_tests_properties(chapter10_arm64_gtest PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
 endif()
 
 function(add_cross_program target compiler)

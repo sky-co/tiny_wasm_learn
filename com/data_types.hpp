@@ -79,6 +79,12 @@ struct Instruction {
     int64_t immediate = 0;
 };
 
+struct GlobalType {
+    WasmValueType val_type;
+    uint8_t mut;
+    Instruction initial; // initial expression for the global variable
+};
+
 struct CompiledFunctions {
     std::string name;
     uint32_t decl_cnt = 0;
@@ -103,10 +109,9 @@ struct ControlContext {
 using JitEntry = uint64_t (*)(uint64_t *slots);
 
 struct JitFunc {
-    std::vector<WasmValueType> params;  // function parameters
-    std::vector<WasmValueType> results; // function results
-    uint32_t slot_count = 0;            // number of 64-bit slots required for parameters and locals
-    JitEntry entry = nullptr;           // JIT entry
+    std::vector<WasmValueType> params; // function parameters    std::vector<WasmValueType> results; // function results
+    uint32_t slot_count = 0;           // number of 64-bit slots required for parameters and locals
+    JitEntry entry = nullptr;          // JIT entry
 };
 
 struct CompiledModule {
@@ -115,6 +120,7 @@ struct CompiledModule {
     std::vector<JitFunc> entries;                      // JIT compiled function entries
     std::unordered_map<std::string, uint32_t> exports; // <export name, function index>
     std::vector<uint32_t> elements;                    // <function index>
+    std::vector<uint64_t> globals;                     // global values
     ExecutableBuffer code;                             // machine code buffer for JIT compiled functions
 };
 
@@ -122,10 +128,11 @@ enum class SectionID : uint16_t {
     SECTION_CUSTOM = 0x00,
     SECTION_TYPE = 0x01,
     SECTION_FUNCTION = 0x03,
-    SECTION_EXPORT = 0x07,
-    SECTION_CODE = 0x0A,
     SECTION_TABLE = 0x04,
-    SECTION_ELEMENT = 0x09
+    SECTION_GLOBAL = 0x06,
+    SECTION_EXPORT = 0x07,
+    SECTION_ELEMENT = 0x09,
+    SECTION_CODE = 0x0A
 };
 
 enum class CondCode : uint16_t {

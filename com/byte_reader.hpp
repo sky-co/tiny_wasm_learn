@@ -52,6 +52,9 @@ class ByteReader {
             case SectionID::SECTION_CODE:
                 ParseCodeSection(payload_size);
                 break;
+            case SectionID::SECTION_GLOBAL:
+                ParseGlobalSection(payload_size);
+                break;
             default:
                 SkipTo(section_end);
                 break;
@@ -73,6 +76,10 @@ class ByteReader {
             return empty_functions;
         }
         return element_segments_[0].functions_idx;
+    }
+
+    const std::vector<GlobalType> &GetGlobals() const {
+        return globals_;
     }
 
   private:
@@ -182,6 +189,38 @@ class ByteReader {
         SkipTo(section_end);
     }
 
+    void ParseGlobalSection(const uint32_t payload_size) {
+        const size_t section_end = pos_ + payload_size;
+        const uint32_t global_nums = ReadU32Leb128();
+        std::cout << "Global nums: " << global_nums << '\n';
+
+        for (uint32_t i = 0; i < global_nums; ++i) {
+            // Parse global type
+            GlobalType gt;
+            gt.val_type = static_cast<WasmValueType>(ReadU8());
+            gt.mut = ReadU8();
+            std::cout << "  global " << i << " type " << static_cast<unsigned>(gt.val_type) << " mut " << static_cast<unsigned>(gt.mut) << '\n';
+            Instruction initial;
+            initial.opcode = static_cast<vb::OPCode>(ReadU8());
+            if (initial.opcode == vb::OPCode::I32_CONST) {
+                initial.immediate = ReadSignedLeb128(32U);
+            } else if (initial.opcode == vb::OPCode::I64_CONST) {
+                initial.immediate = ReadSignedLeb128(64U);
+            } else if (initial.opcode == vb::OPCode::GLOBAL_GET) {
+                initial.index = ReadU32Leb128();
+            } else {
+                std::cout << "unsupported global init opcode " << static_cast<unsigned>(initial.opcode) << '\n';
+            }
+            gt.initial = initial;
+            if (static_cast<vb::OPCode>(ReadU8()) != vb::OPCode::END) {
+                std::cout << "invalid global init expr terminator" << '\n';
+                return;
+            }
+            globals_.push_back(gt);
+        }
+        SkipTo(section_end);
+    }
+
     void ParseCodeSection(const uint32_t payload_size) {
         const size_t section_end = pos_ + payload_size;
         const uint32_t func_nums = ReadU32Leb128();
@@ -217,6 +256,8 @@ class ByteReader {
                     instr.immediate = ReadU8();    // table index for call_indirect
                     std::cout << " Call_Indirect opcode " << static_cast<unsigned>(opcode) << " signature idx " << instr.index << " table idx "
                               << instr.immediate;
+                } else if (opcode == vb::OPCode::GLOBAL_GET || opcode == vb::OPCode::GLOBAL_SET) {
+                    instr.index = ReadU32Leb128();
                 } else if (opcode == vb::OPCode::I32_CONST) {
                     instr.immediate = ReadSignedLeb128(32U);
                 } else if (opcode == vb::OPCode::I64_CONST) {
@@ -375,4 +416,5 @@ class ByteReader {
     std::vector<ExpFunc> exports_;
     std::vector<Table> tables_;
     std::vector<ElementSegment> element_segments_;
+    std::vector<GlobalType> globals_;
 };

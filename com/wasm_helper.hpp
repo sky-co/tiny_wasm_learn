@@ -14,7 +14,7 @@
 enum class TrapCode : int { None = 0, IntegerDivideByZero = 1, IntegerOverflow = 2, TableOutOfBounds = 3, TypeMismatch = 4, Unreachable = 5 };
 
 inline thread_local std::jmp_buf *g_wasm_trap_env = nullptr;
-inline thread_local const CompiledModule *g_active_module = nullptr;
+inline thread_local CompiledModule *g_active_module = nullptr;
 
 inline void RaiseTrap(TrapCode code) {
     if (g_wasm_trap_env != nullptr) {
@@ -137,6 +137,22 @@ inline uint64_t WasmCallIndirectHelper(uint64_t arg_count, uint64_t tbl_idx, con
     return callee.entry(slots.data());
 }
 
+inline uint64_t WasmGlobalGetHelper(uint64_t global_index) {
+    if (g_active_module == nullptr || global_index >= g_active_module->globals.size()) {
+        std::cout << "invalid global index " << global_index << '\n';
+        std::abort();
+    }
+    return g_active_module->globals[global_index];
+}
+
+inline void WasmGlobalSetHelper(uint64_t global_index, uint64_t value) {
+    if (g_active_module == nullptr || global_index >= g_active_module->globals.size()) {
+        std::cout << "invalid global index " << global_index << '\n';
+        std::abort();
+    }
+    g_active_module->globals[global_index] = value;
+}
+
 inline int ExpectedTrapCode(const Function &test) {
     if (test.text == "integer divide by zero") {
         return static_cast<int>(TrapCode::IntegerDivideByZero);
@@ -229,8 +245,40 @@ inline void PushStack(std::vector<uint8_t> &out) {
     AppendWord(out, 0xF90003E1U); // str  x1, [sp]
 }
 
+inline void CallHelperFun(std::vector<uint8_t> &out, uint64_t fun_addr) {
+    // Load the address of the helper function into x16
+    EmitMovXImm(out, 16U, fun_addr);
+
+    // Save LR（x30） because blr overwrites x30 and this JIT function still needs it on final ret.
+    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
+    AppendWord(out, 0xF90003FEU); // str x30, [sp]
+
+    // blr x16, enter helper function for division
+    AppendWord(out, 0xD63F0200U); // blr x16
+
+    // Restore LR（x30） after returning from the helper function
+    AppendWord(out, 0xF94003FEU); // ldr x30, [sp]
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+}
+
 inline void EmitLocalGet(std::vector<uint8_t> &out, uint32_t index) {
     EmitLoadLocal(out, index);
+    PushStack(out);
+}
+
+inline void EmitGlobalGet(std::vector<uint8_t> &out, uint32_t index) {
+    // Save x0 (locals base pointer) across helper call.
+    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
+    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+
+    EmitMovXImm(out, 0U, index);
+    CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmGlobalGetHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    AppendWord(out, 0xAA0003E1U);                                         // mov x1, x0
+
+    // Restore x0 (locals base pointer) after helper call.
+    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+
     PushStack(out);
 }
 
@@ -241,6 +289,22 @@ inline void EmitLocalTee(std::vector<uint8_t> &out, uint32_t index) {
 
 inline void EmitLocalSet(std::vector<uint8_t> &out, uint32_t index) {
     EmitLocalTee(out, index);
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+}
+
+inline void EmitGlobalSet(std::vector<uint8_t> &out, uint32_t index) {
+    AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+
+    // Save x0 (locals base pointer) across helper call.
+    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
+    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+
+    EmitMovXImm(out, 0U, index);
+    CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmGlobalSetHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+
+    // Restore x0 (locals base pointer) after helper call.
+    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
     AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
 }
 
@@ -295,22 +359,6 @@ inline void EmitMul(std::vector<uint8_t> &out, vb::OPCode op) {
     // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
     // 写入 w1 同时将 x1 高 32 位清零
     AppendWord(out, 0xF90003E1U);
-}
-
-inline void CallHelperFun(std::vector<uint8_t> &out, uint64_t fun_addr) {
-    // Load the address of the helper function into x16
-    EmitMovXImm(out, 16U, fun_addr);
-
-    // Save LR（x30） because blr overwrites x30 and this JIT function still needs it on final ret.
-    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
-    AppendWord(out, 0xF90003FEU); // str x30, [sp]
-
-    // blr x16, enter helper function for division
-    AppendWord(out, 0xD63F0200U); // blr x16
-
-    // Restore LR（x30） after returning from the helper function
-    AppendWord(out, 0xF94003FEU); // ldr x30, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
 }
 
 inline void EmitDiv(std::vector<uint8_t> &out, vb::OPCode op) {
@@ -570,8 +618,16 @@ inline std::vector<uint8_t> CompileInstructions(size_t module_func_idx, const Co
             EmitLocalGet(out, instr.index);
             ++stack_depth;
             break;
+        case vb::OPCode::GLOBAL_GET:
+            EmitGlobalGet(out, instr.index);
+            ++stack_depth;
+            break;
         case vb::OPCode::LOCAL_SET:
             EmitLocalSet(out, instr.index);
+            --stack_depth;
+            break;
+        case vb::OPCode::GLOBAL_SET:
+            EmitGlobalSet(out, instr.index);
             --stack_depth;
             break;
         case vb::OPCode::LOCAL_TEE:
@@ -826,6 +882,27 @@ inline void BindJITTable(const ByteReader &br, CompiledModule &module) {
             module.exports[item.name] = item.idx;
         }
     }
+
+    module.globals.clear();
+    for (const GlobalType &global : br.GetGlobals()) {
+        uint64_t value = 0U;
+        if (global.initial.opcode == vb::OPCode::I32_CONST) {
+            value = static_cast<uint32_t>(global.initial.immediate);
+        } else if (global.initial.opcode == vb::OPCode::I64_CONST) {
+            value = static_cast<uint64_t>(global.initial.immediate);
+        } else if (global.initial.opcode == vb::OPCode::GLOBAL_GET || global.initial.opcode == vb::OPCode::GLOBAL_SET) {
+            if (global.initial.index >= module.globals.size()) {
+                std::cout << "invalid global initializer index " << global.initial.index << '\n';
+                return;
+            }
+            value = module.globals[global.initial.index];
+        } else {
+            std::cout << "unsupported global initializer opcode " << static_cast<unsigned>(global.initial.opcode) << '\n';
+            return;
+        }
+        module.globals.push_back(value);
+    }
+
     if (!module.code.ProtectExecutable()) {
         std::cout << "failed to mark JIT memory executable for " << module.file_name << '\n';
     }
@@ -858,7 +935,7 @@ inline CompiledModule ParseWasm(const std::string &file_path) {
     return module;
 }
 
-inline bool RunAssert(const Module &module, const CompiledModule &compiled) {
+inline bool RunAssert(const Module &module, CompiledModule &compiled) {
     bool res = true;
     for (const Function &test : module.fun) {
         // map<function_name, index>

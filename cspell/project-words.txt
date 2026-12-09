@@ -1,6 +1,8 @@
 aarch
 asan
+askpass
 backpatching
+binutils
 ctest
 fdata
 ffunction

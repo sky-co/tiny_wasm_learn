@@ -34,6 +34,7 @@ Promote understanding words
 ```
 
 ## Block points
+
 - 如何从wasm源码映射到ARM64汇编
 - 如何高效debug（Emit了机器码后，如何定位问题）
 - 细节（如字节对齐， 控制流处理）
