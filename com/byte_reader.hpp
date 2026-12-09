@@ -43,6 +43,12 @@ class ByteReader {
             case SectionID::SECTION_TABLE:
                 ParseTableSection(payload_size);
                 break;
+            case SectionID::SECTION_MEMORY:
+                ParseMemorySection(payload_size);
+                break;
+            case SectionID::SECTION_GLOBAL:
+                ParseGlobalSection(payload_size);
+                break;
             case SectionID::SECTION_EXPORT:
                 ParseExportSection(payload_size);
                 break;
@@ -52,8 +58,11 @@ class ByteReader {
             case SectionID::SECTION_CODE:
                 ParseCodeSection(payload_size);
                 break;
-            case SectionID::SECTION_GLOBAL:
-                ParseGlobalSection(payload_size);
+            case SectionID::SECTION_DATA:
+                ParseDataSection(payload_size);
+                break;
+            case SectionID::SECTION_DATA_COUNT:
+                ParseDataCountSection(payload_size);
                 break;
             default:
                 SkipTo(section_end);
@@ -144,6 +153,24 @@ class ByteReader {
             types_.push_back(func_type);
             std::cout << "  type " << i << " params " << func_type.params.size() << " results " << func_type.results.size() << '\n';
         }
+        SkipTo(section_end);
+    }
+
+    void ParseMemorySection(const uint32_t payload_size) {
+        const size_t section_end = pos_ + payload_size;
+        const uint32_t memory_nums = ReadU32Leb128();
+        std::cout << "Memory nums: " << memory_nums << '\n';
+        for (uint32_t i = 0; i < memory_nums; ++i) {
+            // Parse memory limits
+            const uint8_t flags = ReadU8();
+            const uint32_t initial = ReadU32Leb128();
+            Memory mem;
+            mem.flags = flags;
+            mem.initial = initial;
+            memories_.push_back(mem);
+            std::cout << "  memory " << i << " initial " << initial << '\n';
+        }
+
         SkipTo(section_end);
     }
 
@@ -320,6 +347,8 @@ class ByteReader {
                     std::cout << " I32.Eq opcode " << static_cast<unsigned>(opcode);
                 } else if (opcode == vb::OPCode::I64_GT_U) {
                     std::cout << " I64.Gt_U opcode " << static_cast<unsigned>(opcode);
+                } else if (opcode == vb::OPCode::I32_LOAD8_U) {
+                    std::cout << " I32.Load8_U opcode " << static_cast<unsigned>(opcode);
                 } else if (opcode == vb::OPCode::LOOP) {
                     const int8_t loop_type = static_cast<int8_t>(ReadU8());
                     std::cout << " Loop opcode " << static_cast<unsigned>(opcode);
@@ -407,6 +436,34 @@ class ByteReader {
         SkipTo(section_end);
     }
 
+    void ParseDataSection(size_t payload_size) {
+        const size_t section_end = pos_ + payload_size;
+        const uint32_t data_segments_nums = ReadU32Leb128();
+        std::cout << "Data segments nums: " << data_segments_nums << '\n';
+        for (uint32_t i = 0; i < data_segments_nums; ++i) {
+            SegmentData seg_data;
+            seg_data.header.flags = ReadU32Leb128();
+            seg_data.header.init = ReadU32Leb128();
+            seg_data.header.type = ReadU32Leb128();
+            const uint32_t data_size = ReadU32Leb128();
+            seg_data.data.assign(data_size, 0);
+            for (uint32_t j = 0; j < data_size; ++j) {
+                seg_data.data[j] = ReadU8();
+            }
+            segment_data_.push_back(seg_data);
+        }
+
+        SkipTo(section_end);
+    }
+
+    void ParseDataCountSection(size_t payload_size) {
+        const size_t section_end = pos_ + payload_size;
+        const uint32_t data_count = ReadU32Leb128();
+        std::cout << "Data count: " << data_count << '\n';
+
+        SkipTo(section_end);
+    }
+
   private:
     std::vector<uint8_t> bytes_;
     size_t pos_;
@@ -417,4 +474,6 @@ class ByteReader {
     std::vector<Table> tables_;
     std::vector<ElementSegment> element_segments_;
     std::vector<GlobalType> globals_;
+    std::vector<Memory> memories_;
+    std::vector<SegmentData> segment_data_;
 };

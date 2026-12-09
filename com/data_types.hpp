@@ -73,6 +73,11 @@ struct ElementSegment {
     std::vector<uint32_t> functions_idx;
 };
 
+struct SegmentData {
+    SegmentHeader header;
+    std::vector<uint8_t> data;
+};
+
 struct Instruction {
     vb::OPCode opcode = vb::OPCode::UNREACHABLE;
     uint32_t index = 0;
@@ -83,6 +88,11 @@ struct GlobalType {
     WasmValueType val_type;
     uint8_t mut;
     Instruction initial; // initial expression for the global variable
+};
+
+struct Memory {
+    uint8_t flags = 0;
+    uint8_t initial = 0;
 };
 
 struct CompiledFunctions {
@@ -109,9 +119,10 @@ struct ControlContext {
 using JitEntry = uint64_t (*)(uint64_t *slots);
 
 struct JitFunc {
-    std::vector<WasmValueType> params; // function parameters    std::vector<WasmValueType> results; // function results
-    uint32_t slot_count = 0;           // number of 64-bit slots required for parameters and locals
-    JitEntry entry = nullptr;          // JIT entry
+    std::vector<WasmValueType> params;  // function parameters
+    std::vector<WasmValueType> results; // function results
+    uint32_t slot_count = 0;            // number of 64-bit slots required for parameters and locals
+    JitEntry entry = nullptr;           // JIT entry
 };
 
 struct CompiledModule {
@@ -129,10 +140,13 @@ enum class SectionID : uint16_t {
     SECTION_TYPE = 0x01,
     SECTION_FUNCTION = 0x03,
     SECTION_TABLE = 0x04,
+    SECTION_MEMORY = 0x05,
     SECTION_GLOBAL = 0x06,
     SECTION_EXPORT = 0x07,
     SECTION_ELEMENT = 0x09,
-    SECTION_CODE = 0x0A
+    SECTION_CODE = 0x0A,
+    SECTION_DATA = 0x0B,
+    SECTION_DATA_COUNT = 0x0C
 };
 
 enum class CondCode : uint16_t {
