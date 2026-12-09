@@ -11,10 +11,8 @@
 #include "data_types.hpp"
 #include "json_helper.hpp"
 
-enum class TrapCode : int { None = 0, IntegerDivideByZero = 1, IntegerOverflow = 2, TableOutOfBounds = 3, TypeMismatch = 4, Unreachable = 5 };
-
-inline thread_local std::jmp_buf *g_wasm_trap_env = nullptr;
-inline thread_local CompiledModule *g_active_module = nullptr;
+std::jmp_buf *g_wasm_trap_env = nullptr;
+CompiledModule *g_active_module = nullptr;
 
 inline void RaiseTrap(TrapCode code) {
     if (g_wasm_trap_env != nullptr) {
@@ -40,8 +38,8 @@ inline uint64_t WasmDivHelper(uint64_t op, uint64_t lhs, uint64_t rhs) {
         if (lhs32 == 0x80000000U && rhs32 == 0xFFFFFFFFU) {
             RaiseTrap(TrapCode::IntegerOverflow);
         }
-        const int32_t result = div<int32_t>(static_cast<int32_t>(lhs), static_cast<int32_t>(rhs));
-        return static_cast<uint64_t>(static_cast<uint32_t>(result));
+        const uint32_t result = static_cast<uint32_t>(div<int32_t>(static_cast<int32_t>(lhs), static_cast<int32_t>(rhs)));
+        return static_cast<uint64_t>(result);
     }
 
     if (div_kind == vb::OPCode::I32_DIV_U) {
@@ -79,6 +77,7 @@ inline uint64_t WasmCallHelper(uint64_t func_index, const uint64_t *stack_top, u
     }
 
     const uint32_t slot_count = (callee.slot_count == 0U) ? 1U : callee.slot_count;
+    // slots: [arg0, arg1, ..., local0, local1, ...]
     std::vector<uint64_t> slots(slot_count, 0U);
     const uint8_t *const stack_bytes = reinterpret_cast<const uint8_t *>(stack_top); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     for (size_t i = 0; i < arg_count; ++i) {
@@ -253,7 +252,7 @@ inline void CallHelperFun(std::vector<uint8_t> &out, uint64_t fun_addr) {
     AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
     AppendWord(out, 0xF90003FEU); // str x30, [sp]
 
-    // blr x16, enter helper function for division
+    // Enter helper function for given operation
     AppendWord(out, 0xD63F0200U); // blr x16
 
     // Restore LR（x30） after returning from the helper function

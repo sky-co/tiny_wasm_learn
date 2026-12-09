@@ -15,6 +15,7 @@ struct Argument {
     std::string type;
     unsigned long long value{}; // NOLINT(google-runtime-int)
 };
+
 struct Action {
     std::string type;
     std::string field;
@@ -24,12 +25,14 @@ struct Action {
 struct Expected {
     std::vector<Argument> args;
 };
+
 struct Function {
     std::string type;
     Action act;
     Expected exp;
     std::string text;
 };
+
 struct Module {
     std::string file_name;
     std::vector<Function> fun;
@@ -59,7 +62,7 @@ struct Table {
     uint8_t tbl_kind = 0;
     uint8_t flags = 0;
     uint32_t ini = 0;
-    uint32_t max = 0;
+    // uint32_t max = 0;
 };
 
 struct SegmentHeader {
@@ -145,8 +148,7 @@ enum class SectionID : uint16_t {
     SECTION_EXPORT = 0x07,
     SECTION_ELEMENT = 0x09,
     SECTION_CODE = 0x0A,
-    SECTION_DATA = 0x0B,
-    SECTION_DATA_COUNT = 0x0C
+    SECTION_DATA = 0x0B
 };
 
 enum class CondCode : uint16_t {
@@ -165,3 +167,5 @@ enum class CondCode : uint16_t {
     LE = 0x1100,
     GT = 0x1101,
 };
+
+enum class TrapCode : int { None = 0, IntegerDivideByZero = 1, IntegerOverflow = 2, TableOutOfBounds = 3, TypeMismatch = 4, Unreachable = 5 };

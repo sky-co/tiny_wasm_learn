@@ -61,9 +61,6 @@ class ByteReader {
             case SectionID::SECTION_DATA:
                 ParseDataSection(payload_size);
                 break;
-            case SectionID::SECTION_DATA_COUNT:
-                ParseDataCountSection(payload_size);
-                break;
             default:
                 SkipTo(section_end);
                 break;
@@ -162,13 +159,11 @@ class ByteReader {
         std::cout << "Memory nums: " << memory_nums << '\n';
         for (uint32_t i = 0; i < memory_nums; ++i) {
             // Parse memory limits
-            const uint8_t flags = ReadU8();
-            const uint32_t initial = ReadU32Leb128();
             Memory mem;
-            mem.flags = flags;
-            mem.initial = initial;
+            mem.flags = ReadU32Leb128();
+            mem.initial = ReadU32Leb128();
             memories_.push_back(mem);
-            std::cout << "  memory " << i << " initial " << initial << '\n';
+            std::cout << "  memory " << i << " initial " << mem.initial << '\n';
         }
 
         SkipTo(section_end);
@@ -201,13 +196,12 @@ class ByteReader {
             std::string name;
             name.reserve(name_len);
             for (uint32_t n = 0; n < name_len; ++n) {
-                // name.push_back(static_cast<char>(ReadU8()));
                 name += static_cast<char>(ReadU8());
             }
 
             ExpFunc exp;
             exp.name = name;
-            exp.kind = ReadU8();
+            exp.kind = ReadU32Leb128();
             exp.idx = ReadU32Leb128();
             std::cout << "  export " << exp.name << " kind " << static_cast<unsigned>(exp.kind) << " func " << exp.idx << '\n';
             exports_.push_back(exp);
@@ -233,8 +227,6 @@ class ByteReader {
                 initial.immediate = ReadSignedLeb128(32U);
             } else if (initial.opcode == vb::OPCode::I64_CONST) {
                 initial.immediate = ReadSignedLeb128(64U);
-            } else if (initial.opcode == vb::OPCode::GLOBAL_GET) {
-                initial.index = ReadU32Leb128();
             } else {
                 std::cout << "unsupported global init opcode " << static_cast<unsigned>(initial.opcode) << '\n';
             }
@@ -443,8 +435,9 @@ class ByteReader {
         for (uint32_t i = 0; i < data_segments_nums; ++i) {
             SegmentData seg_data;
             seg_data.header.flags = ReadU32Leb128();
-            seg_data.header.init = ReadU32Leb128();
             seg_data.header.type = ReadU32Leb128();
+            seg_data.header.init = ReadU32Leb128();
+            std::ignore = ReadU32Leb128(); // end
             const uint32_t data_size = ReadU32Leb128();
             seg_data.data.assign(data_size, 0);
             for (uint32_t j = 0; j < data_size; ++j) {
