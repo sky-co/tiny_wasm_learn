@@ -30,3 +30,4 @@ ctest --test-dir build --output-on-failure -R chapter05_arm64_gtest
 - https://zhuanlan.zhihu.com/p/23891468890
 - https://www.cnblogs.com/lienhua34/archive/2012/04/22/2464859.html
 - https://developer.aliyun.com/article/1716439
+- https://arxiv.org/pdf/2611.28436
