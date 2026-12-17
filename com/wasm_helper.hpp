@@ -1,9 +1,12 @@
 #include <csetjmp>
+#include <csignal>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <signal.h>
 #include <string>
+#include <ucontext.h>
 #include <unordered_map>
 #include <vector>
 
@@ -11,54 +14,34 @@
 #include "data_types.hpp"
 #include "json_helper.hpp"
 
-std::jmp_buf *g_wasm_trap_env = nullptr;
+sigjmp_buf *g_wasm_trap_env = nullptr;
 CompiledModule *g_active_module = nullptr;
 
 inline void RaiseTrap(TrapCode code) {
     if (g_wasm_trap_env != nullptr) {
-        longjmp(*g_wasm_trap_env, static_cast<int>(code)); // NOLINT(cert-err52-cpp)
+        siglongjmp(*g_wasm_trap_env, static_cast<int>(code)); // NOLINT(cert-err52-cpp)
     }
     std::abort();
 }
 
-template <typename T> inline T div(T lhs, T rhs) {
-    return (lhs / rhs);
+inline void WasmTrapSignalHandler(int signal, siginfo_t *info, void *context) {
+    if (signal != SIGTRAP || info == nullptr || info->si_code != TRAP_BRKPT || g_wasm_trap_env == nullptr) {
+        std::abort();
+    }
+    const auto *const machine_context = static_cast<const ucontext_t *>(context);
+    siglongjmp(*g_wasm_trap_env, static_cast<int>(machine_context->uc_mcontext.regs[0]));
 }
 
-inline uint64_t WasmDivHelper(uint64_t op, uint64_t lhs, uint64_t rhs) {
-    if (rhs == 0U) {
-        RaiseTrap(TrapCode::IntegerDivideByZero);
+inline bool InstallWasmTrapSignalHandler(struct sigaction &previous_action) {
+    struct sigaction action {};
+    action.sa_sigaction = WasmTrapSignalHandler;
+    action.sa_flags = SA_SIGINFO;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGTRAP, &action, &previous_action) != 0) {
+        std::cerr << "failed to install SIGTRAP handler" << '\n';
+        return false;
     }
-
-    const vb::OPCode div_kind = static_cast<vb::OPCode>(op);
-    // Signed overflow case: "i32 INT_MIN / -1"
-    if (div_kind == vb::OPCode::I32_DIV_S) {
-        const uint32_t lhs32 = static_cast<uint32_t>(lhs);
-        const uint32_t rhs32 = static_cast<uint32_t>(rhs);
-        if (lhs32 == 0x80000000U && rhs32 == 0xFFFFFFFFU) {
-            RaiseTrap(TrapCode::IntegerOverflow);
-        }
-        const uint32_t result = static_cast<uint32_t>(div<int32_t>(static_cast<int32_t>(lhs), static_cast<int32_t>(rhs)));
-        return static_cast<uint64_t>(result);
-    }
-
-    if (div_kind == vb::OPCode::I32_DIV_U) {
-        return div<uint32_t>(static_cast<uint32_t>(lhs), static_cast<uint32_t>(rhs));
-    }
-
-    if (div_kind == vb::OPCode::I64_DIV_S) {
-        if (lhs == 0x8000000000000000ULL && rhs == 0xFFFFFFFFFFFFFFFFULL) {
-            RaiseTrap(TrapCode::IntegerOverflow);
-        }
-        return div<int64_t>(static_cast<int64_t>(lhs), static_cast<int64_t>(rhs));
-    }
-
-    if (div_kind == vb::OPCode::I64_DIV_U) {
-        return div<uint64_t>(lhs, rhs);
-    }
-
-    RaiseTrap(TrapCode::Unreachable);
-    UNREACHABLE(, "Unsupported opcode: " << static_cast<uint8_t>(div_kind));
+    return true;
 }
 
 inline uint64_t WasmCallHelper(uint64_t func_index, const uint64_t *stack_top, uint64_t arg_count) {
@@ -217,26 +200,67 @@ inline void EmitMovXImm(std::vector<uint8_t> &out, uint32_t reg, uint64_t imm) {
     }
 }
 
-inline bool PatchCBZW1(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos) {
+inline int64_t GetImmediate(size_t branch_pos, size_t target_pos) {
     const int64_t delta = static_cast<int64_t>(target_pos) - static_cast<int64_t>(branch_pos);
-    const int64_t imm19_signed = delta / 4;
-    const uint32_t imm19 = static_cast<uint32_t>(imm19_signed) & 0x7FFFFU;
-    const uint32_t word = 0x34000001U | (imm19 << 5U);
+    const int64_t imm = delta / 4;
+    return imm;
+}
+
+// Overwrite the original placeholder instruction at branch_pos
+// Replace the original 4-byte content with the new word.
+inline void PatchPlaceHolder(std::vector<uint8_t> &out, size_t branch_pos, uint32_t word) {
     for (size_t byte_index = 0U; byte_index < 4U; ++byte_index) {
         out[branch_pos + byte_index] = static_cast<uint8_t>(word >> (byte_index * 8U));
     }
+}
+
+inline uint32_t GetCBZInstruction(uint32_t reg, bool is64bit) {
+    return (is64bit ? vb::CBZ_OPCODE_64BIT : vb::CBZ_OPCODE_32BIT) | reg;
+}
+
+inline bool PatchInstruction(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos, uint32_t opcode, uint32_t immediate_mask,
+                             uint32_t immediate_shift) {
+    const uint32_t imm = static_cast<uint32_t>(GetImmediate(branch_pos, target_pos)) & immediate_mask;
+    const uint32_t word = opcode | (imm << immediate_shift);
+    PatchPlaceHolder(out, branch_pos, word);
     return true;
 }
 
+inline bool PatchCBZW1(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos) {
+    return PatchInstruction(out, branch_pos, target_pos, GetCBZInstruction(1U, false), 0x7FFFFU, 5U);
+}
+
 inline bool PatchB(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos) {
-    const int64_t delta = static_cast<int64_t>(target_pos) - static_cast<int64_t>(branch_pos);
-    const int64_t imm26_signed = delta / 4;
-    const uint32_t imm26 = static_cast<uint32_t>(imm26_signed) & 0x3FFFFFFU;
-    const uint32_t word = 0x14000000U | imm26;
-    for (size_t byte_index = 0; byte_index < 4U; ++byte_index) {
-        out[branch_pos + byte_index] = static_cast<uint8_t>(word >> (byte_index * 8U));
-    }
-    return true;
+    return PatchInstruction(out, branch_pos, target_pos, vb::BRANCH_OPCODE, 0x3FFFFFFU, 0U);
+}
+
+inline size_t EmitBranchNotEqual(std::vector<uint8_t> &out) {
+    const size_t branch_pos = out.size();
+    AppendWord(out, vb::BNE_OPCODE); // b.ne
+    return branch_pos;
+}
+
+inline void PatchBranchNotEqual(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos) {
+    PatchInstruction(out, branch_pos, target_pos, vb::BNE_OPCODE, 0x7FFFFU, 5U);
+}
+
+inline uint32_t GetCompareZeroInstruction(uint32_t reg, bool is64bit) {
+    const uint32_t opcode = is64bit ? vb::CMP_REG_ZERO_OPCODE_64BIT : vb::CMP_REG_ZERO_OPCODE_32BIT;
+    return (opcode | (reg << 5U));
+}
+
+inline void EmitCompareZero(std::vector<uint8_t> &out, uint32_t reg, bool is64bit) {
+    AppendWord(out, GetCompareZeroInstruction(reg, is64bit));
+}
+
+inline void EmitCompareRegisters(std::vector<uint8_t> &out, uint32_t lhs, uint32_t rhs, bool is64bit) {
+    const uint32_t opcode = is64bit ? vb::CMP_REG_OPCODE_64BIT : vb::CMP_REG_OPCODE_32BIT;
+    AppendWord(out, opcode | (rhs << 16U) | (lhs << 5U));
+}
+
+inline void EmitTrapInstruction(std::vector<uint8_t> &out, TrapCode code) {
+    EmitMovXImm(out, 0U, static_cast<uint64_t>(code)); // mov x0, #trap_code
+    AppendWord(out, vb::TRAP_OPCODE);                  // brk #0; the signal handler reads the trap code from x0
 }
 
 inline void PushStack(std::vector<uint8_t> &out) {
@@ -361,27 +385,31 @@ inline void EmitMul(std::vector<uint8_t> &out, vb::OPCode op) {
 }
 
 inline void EmitDiv(std::vector<uint8_t> &out, vb::OPCode op) {
-    const uint64_t div_kind = static_cast<uint64_t>(op);
-
-    // Load the operands to x1 and x2 from the stack.
     LoadStack(out);
 
-    // Save x0 (locals base pointer) across helper call.
-    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
-    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+    const bool is64bit = (op == vb::OPCode::I64_DIV_S || op == vb::OPCode::I64_DIV_U);
+    EmitCompareZero(out, 2U, is64bit);
+    const size_t nonzero_divisor = EmitBranchNotEqual(out);
+    EmitTrapInstruction(out, TrapCode::IntegerDivideByZero);
+    PatchBranchNotEqual(out, nonzero_divisor, out.size());
 
-    // Load the division kind into x0
-    EmitMovXImm(out, 0U, div_kind);
+    const bool is_signed = (op == vb::OPCode::I32_DIV_S || op == vb::OPCode::I64_DIV_S);
+    if (is_signed) {
+        EmitMovXImm(out, 3U, is64bit ? 0x8000000000000000ULL : 0x80000000U);
+        EmitCompareRegisters(out, 1U, 3U, is64bit);
+        const size_t non_minimum = EmitBranchNotEqual(out);
 
-    CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmDivHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        EmitMovXImm(out, 3U, is64bit ? UINT64_MAX : UINT32_MAX);
+        EmitCompareRegisters(out, 2U, 3U, is64bit);
+        const size_t non_minus_one = EmitBranchNotEqual(out);
 
-    // mov x1, x0
-    AppendWord(out, 0xAA0003E1U);
-    // Restore x0 (locals base pointer) after helper call.
-    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+        EmitTrapInstruction(out, TrapCode::IntegerOverflow);
+        PatchBranchNotEqual(out, non_minimum, out.size());
+        PatchBranchNotEqual(out, non_minus_one, out.size());
+    }
 
-    // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
+    const uint32_t div_opcode = is_signed ? (is64bit ? 0x9AC20C21U : 0x1AC20C21U) : (is64bit ? 0x9AC20821U : 0x1AC20821U);
+    AppendWord(out, div_opcode); // 32-bit forms use w registers; 64-bit forms use x registers.
     AppendWord(out, 0xF90003E1U);
 }
 
@@ -506,7 +534,7 @@ inline size_t EmitIF(std::vector<uint8_t> &out) {
 inline size_t EmitELSE(std::vector<uint8_t> &out, size_t branch_pos) {
     const size_t jump_to_end_pos = out.size();
     // b <end_if>; imm26 is patched at END when the end_if address is known.
-    AppendWord(out, 0x14000000U); // b 0x0
+    AppendWord(out, vb::BRANCH_OPCODE); // b 0x0
     if (!PatchCBZW1(out, branch_pos, out.size())) {
         return static_cast<size_t>(-1);
     }
@@ -789,7 +817,7 @@ inline std::vector<uint8_t> CompileInstructions(size_t module_func_idx, const Co
                 }
                 if (target.opcode == vb::OPCode::LOOP) {
                     const size_t branch_pos = out.size();
-                    AppendWord(out, 0x14000000U);
+                    AppendWord(out, vb::BRANCH_OPCODE);
                     PatchB(out, branch_pos, target.loop_head_pos);
                 } else {
                     const size_t discarded = stack_depth - target.stack_depth - target.result_count;
@@ -801,7 +829,7 @@ inline std::vector<uint8_t> CompileInstructions(size_t module_func_idx, const Co
                         AppendWord(out, 0xF90003E1U);
                     }
                     target.branches.push_back(out.size());
-                    AppendWord(out, 0x14000000U);
+                    AppendWord(out, vb::BRANCH_OPCODE);
                 }
             }
             if (conditional && !PatchCBZW1(out, skip_pos, out.size())) {
@@ -936,6 +964,11 @@ inline CompiledModule ParseWasm(const std::string &file_path) {
 
 inline bool RunAssert(const Module &module, CompiledModule &compiled) {
     bool res = true;
+    struct sigaction previous_action {};
+    if (!InstallWasmTrapSignalHandler(previous_action)) {
+        return false;
+    }
+
     for (const Function &test : module.fun) {
         // map<function_name, index>
         const std::unordered_map<std::string, uint32_t>::const_iterator found = compiled.exports.find(test.act.field);
@@ -956,10 +989,10 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
             slots[i] = test.act.args[i].value;
         }
 
-        std::jmp_buf env;
+        sigjmp_buf env;
         g_wasm_trap_env = &env;
         g_active_module = &compiled;
-        const int trap_code = setjmp(env); // NOLINT(cert-err52-cpp)
+        const int trap_code = sigsetjmp(env, 1); // NOLINT(cert-err52-cpp)
         if (trap_code == 0) {
             const uint64_t result = jit.entry(slots.data());
             if (test.exp.args.size() == 0) {
@@ -967,13 +1000,14 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
                 g_wasm_trap_env = nullptr;
                 g_active_module = nullptr;
                 continue;
-            }
-            const uint64_t expected = test.exp.args[0].value;
-            if (result == expected) {
-                std::cout << "PASS: " << test.act.field << " => " << result << '\n';
             } else {
-                std::cout << "FAIL: " << test.act.field << " got " << result << " expected " << expected << '\n';
-                res = false;
+                const uint64_t expected = test.exp.args[0].value;
+                if (result == expected) {
+                    std::cout << "PASS: " << test.act.field << " => " << result << '\n';
+                } else {
+                    std::cout << "FAIL: " << test.act.field << " got " << result << " expected " << expected << '\n';
+                    res = false;
+                }
             }
         } else {
             const int expected_code = ExpectedTrapCode(test);
@@ -986,6 +1020,11 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
         }
         g_wasm_trap_env = nullptr;
         g_active_module = nullptr;
+    }
+
+    if (sigaction(SIGTRAP, &previous_action, nullptr) != 0) {
+        std::cerr << "failed to restore SIGTRAP handler" << '\n';
+        res = false;
     }
     return res;
 }

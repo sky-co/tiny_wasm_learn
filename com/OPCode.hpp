@@ -24,6 +24,17 @@
 
 namespace vb {
 
+constexpr uint32_t BRANCH_OPCODE = 0x14000000U;             // b 0x0
+constexpr uint32_t BNE_OPCODE = 0x54000001U;                // b.ne 0x0
+constexpr uint32_t BEQ_OPCODE = 0x54000000U;                // b.eq 0x0
+constexpr uint32_t CMP_REG_OPCODE_32BIT = 0x6B00001FU;      // cmp w0, w0
+constexpr uint32_t CMP_REG_OPCODE_64BIT = 0xEB00001FU;      // cmp x0, x0
+constexpr uint32_t CBZ_OPCODE_32BIT = 0x34000000U;          // cbz w0, 0x0
+constexpr uint32_t CBZ_OPCODE_64BIT = 0xB4000000U;          // cbz x0, 0x0
+constexpr uint32_t CMP_REG_ZERO_OPCODE_32BIT = 0x7100001FU; // cmp w0, #0
+constexpr uint32_t CMP_REG_ZERO_OPCODE_64BIT = 0xF100001FU; // cmp x0, #0
+constexpr uint32_t TRAP_OPCODE = 0xD4200000U;               // brk #0
+
 ///
 /// @brief WebAssembly OPCodes and their basic encoding
 /// Currently only supports extend opcode which is less then 255. u16 is enough for unique value for each op code.

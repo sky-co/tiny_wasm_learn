@@ -321,8 +321,12 @@ class ByteReader {
                     std::cout << " ELSE opcode " << static_cast<unsigned>(opcode);
                 } else if (opcode == vb::OPCode::I32_LT_S) {
                     std::cout << " I32.Lt_S opcode " << static_cast<unsigned>(opcode);
+                } else if (opcode == vb::OPCode::I64_LT_S) {
+                    std::cout << " I64.Lt_S opcode " << static_cast<unsigned>(opcode);
                 } else if (opcode == vb::OPCode::I32_GE_S) {
                     std::cout << " I32.Ge_S opcode " << static_cast<unsigned>(opcode);
+                } else if (opcode == vb::OPCode::I64_GE_S) {
+                    std::cout << " I64.Ge_S opcode " << static_cast<unsigned>(opcode);
                 } else if (opcode == vb::OPCode::I32_LE_U) {
                     std::cout << " I32.Le_U opcode " << static_cast<unsigned>(opcode);
                 } else if (opcode == vb::OPCode::I64_LE_U) {

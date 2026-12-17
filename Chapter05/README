@@ -24,7 +24,11 @@ ctest --test-dir build --output-on-failure -R chapter05_arm64_gtest
 ```
 
 ## Summary
-按 AArch64 ABI 准备参数 -> 间接调用 helper -> 恢复调用现场 -> 把返回值写回 Wasm 栈
+除法指令内联生成零除数与有符号溢出检查 -> 使用 AArch64 SDIV/UDIV -> 遇到 trap 时通过 BRK、SIGTRAP 和 siglongjmp 将 trap code 返回 C++
+
+零比较使用 `CMP reg, #0` 设置 NZCV 标志，随后由 `B.NE` 跳过 trap 路径。
+`CBZ` 是直接检查寄存器并跳转的独立指令，不设置 NZCV，不能代替这里的 `CMP`。
+断言检查会拒绝 `assert_return` 中的意外 trap，以及没有实际触发 trap 的 `assert_trap`。
 
 ## References
 - https://zhuanlan.zhihu.com/p/23891468890
