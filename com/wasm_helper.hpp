@@ -560,7 +560,7 @@ inline bool EmitCallIndirect(std::vector<uint8_t> &out, const std::vector<Compil
     return true;
 }
 
-inline std::vector<uint8_t> CompileInstructions(size_t module_func_idx, const CompiledModule &module) {
+inline std::vector<uint8_t> CompileFunctionBody(size_t module_func_idx, const CompiledModule &module) {
     const CompiledFunctions &func = module.functions[module_func_idx];
 
     std::vector<uint8_t> out;
@@ -783,8 +783,9 @@ inline std::vector<uint8_t> CompileInstructions(size_t module_func_idx, const Co
     return out;
 }
 
-inline void BindJITTable(const ByteReader &br, CompiledModule &module) {
+inline void BuildJITModule(const ByteReader &br, CompiledModule &module) {
     module.functions = br.GetCompiledFunctions();
+    // Bind function name
     const std::vector<ExpFunc> &exp = br.GetExportedFunctions();
     for (const ExpFunc &item : exp) {
         if (item.kind == 0U && item.idx < module.functions.size()) {
@@ -792,6 +793,7 @@ inline void BindJITTable(const ByteReader &br, CompiledModule &module) {
         }
     }
 
+    // Bind element functions to the module elements
     module.elements.clear();
     const std::vector<uint32_t> &element_functions = br.GetElementFunctions();
     for (const auto &fun_idx : element_functions) {
@@ -807,7 +809,7 @@ inline void BindJITTable(const ByteReader &br, CompiledModule &module) {
     std::vector<std::vector<uint8_t>> machine(module.functions.size());
     size_t bytes = Slot_Size;
     for (size_t i = 0; i < module.functions.size(); ++i) {
-        machine[i] = CompileInstructions(i, module);
+        machine[i] = CompileFunctionBody(i, module);
         // 16 Bits alignment
         bytes += (machine[i].size() + 15U) & ~15U;
     }
@@ -816,6 +818,7 @@ inline void BindJITTable(const ByteReader &br, CompiledModule &module) {
         return;
     }
 
+    // Emit machine code for each compiled function and store the entry points in the module entries
     module.entries.resize(machine.size());
     for (size_t i = 0; i < machine.size(); ++i) {
         if (machine[i].empty()) {
@@ -832,12 +835,14 @@ inline void BindJITTable(const ByteReader &br, CompiledModule &module) {
         module.entries[i].slot_count = static_cast<uint32_t>(module.functions[i].params.size()) + module.functions[i].decl_cnt;
         module.entries[i].entry = reinterpret_cast<JitEntry>(entry); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     }
+    // Bind exported functions to the module exports
     for (const ExpFunc &item : exp) {
         if (item.kind == 0U && item.idx < module.entries.size()) {
             module.exports[item.name] = item.idx;
         }
     }
 
+    // Bind new globals from the byte reader
     module.globals.clear();
     for (const GlobalType &global : br.GetGlobals()) {
         uint64_t value = 0U;
@@ -858,6 +863,7 @@ inline void BindJITTable(const ByteReader &br, CompiledModule &module) {
         module.globals.push_back(value);
     }
 
+    // Mark JIT memory as executable
     if (!module.code.ProtectExecutable()) {
         std::cout << "failed to mark JIT memory executable for " << module.file_name << '\n';
     }
@@ -884,19 +890,33 @@ inline CompiledModule ParseWasm(const std::string &file_path) {
     br.ParseHeader();
     br.ParseSections();
 
-    // Bind to machine code
-    BindJITTable(br, module);
+    BuildJITModule(br, module);
 
     return module;
 }
 
+// Initialize the trap environment with the given signal jump buffer and compiled module pointers.
+inline void InitializeTrapEnv(sigjmp_buf *env_ptr, CompiledModule *md_ptr) {
+    g_wasm_trap_env = env_ptr;
+    g_active_module = md_ptr;
+}
+
+// Clear the trap environment and active module pointers after handling the test case
+inline void ClearTrapEnv() {
+    g_wasm_trap_env = nullptr;
+    g_active_module = nullptr;
+}
+
 inline bool RunAssert(const Module &module, CompiledModule &compiled) {
-    bool res = true;
+    // Install the Wasm trap signal handler to catch runtime traps
+    // Save the previous SIGTRAP handler to restore it later
     struct sigaction previous_action = {};
     if (!InstallWasmTrapSignalHandler(previous_action)) {
         return false;
     }
 
+    // Run all test functions in the module and check their results against the expected values.
+    bool res = true;
     for (const Function &test : module.fun) {
         // map<function_name, index>
         const std::unordered_map<std::string, uint32_t>::const_iterator found = compiled.exports.find(test.act.field);
@@ -917,18 +937,20 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
             slots[i] = test.act.args[i].value;
         }
 
+        // Set up the trap environment for catching Wasm runtime traps
         sigjmp_buf env;
-        g_wasm_trap_env = &env;
-        g_active_module = &compiled;
+        InitializeTrapEnv(&env, &compiled);
+
         const int trap_code = sigsetjmp(env, 1); // NOLINT(cert-err52-cpp)
+        // If sigsetjmp returns 0, we are executing normally; otherwise, a trap occurred
         if (trap_code == 0) {
             const uint64_t result = jit.entry(slots.data());
             if (test.exp.args.size() == 0) {
                 std::cout << "PASS: " << test.act.field << '\n';
-                g_wasm_trap_env = nullptr;
-                g_active_module = nullptr;
+                ClearTrapEnv();
                 continue;
             } else {
+                // Check the expected result against the actual result
                 const uint64_t expected = test.exp.args[0].value;
                 if (result == expected) {
                     std::cout << "PASS: " << test.act.field << " => " << result << '\n';
@@ -938,6 +960,7 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
                 }
             }
         } else {
+            // Handle the case where a Wasm trap occurred
             const int expected_code = ExpectedTrapCode(test);
             if (expected_code != static_cast<int>(TrapCode::None) && trap_code != expected_code) {
                 std::cout << "FAIL: " << test.act.field << " trap code " << trap_code << " expected " << expected_code << " (" << test.text << ")\n";
@@ -946,10 +969,11 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
                 std::cout << "PASS: " << test.act.field << " trapped " << test.text << '\n';
             }
         }
-        g_wasm_trap_env = nullptr;
-        g_active_module = nullptr;
+
+        ClearTrapEnv();
     }
 
+    // Restore the previous SIGTRAP handler after running all assertions
     if (sigaction(SIGTRAP, &previous_action, nullptr) != 0) {
         std::cerr << "failed to restore SIGTRAP handler" << '\n';
         res = false;
@@ -965,11 +989,13 @@ inline bool RunWasmCommands(const Commands &cmd) {
 
     PrintCommands(cmd);
 
+    // Parse and compile each Wasm module into a JIT-ready format
     std::vector<CompiledModule> compiled;
     for (const Module &module : cmd.ls) {
         compiled.push_back(ParseWasm(module.file_name));
     }
 
+    // Run assertions for each loaded Wasm module
     bool res = true;
     for (size_t i = 0; i < cmd.ls.size(); ++i) {
         std::cout << "JIT map " << compiled[i].file_name << " functions " << compiled[i].functions.size() << '\n';
