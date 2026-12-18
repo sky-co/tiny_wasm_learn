@@ -58,8 +58,8 @@ echo 'ldr x1, [x0]' | aarch64-linux-gnu-as -o /tmp/t.o && aarch64-linux-gnu-objd
 #### PushStack 解析
 ```cpp
 inline void PushStack(std::vector<uint8_t> &out) {
-    AppendWord(out, 0xD10043FFU);
-    AppendWord(out, 0xF90003E1U);
+    DecreaseStack(out);
+    StrRegisterToStack(out, 1U);
 }
 ```
 
@@ -88,6 +88,30 @@ sp = 0x0FF0
 
 另外要区分：调用这个 C++ 函数时，只是把机器码追加到 `out`；**真正的压栈发生在之后执行 JIT 机器码时**。
 
+#### 栈 helper 的替换规则
+
+栈 helpers 及其依赖的 `AppendByte`、`AppendWord` 位于 [OPCode.hpp](../com/OPCode.hpp) 的 `vb` 命名空间。
+[wasm_helper.hpp](../com/wasm_helper.hpp) 中的调用需要显式使用 `vb::` 前缀；`OPCode.hpp` 自身包含所需的 `<vector>`，不依赖调用方的 include 顺序。
+
+- `LdrRegisterFromStack(out, reg, index, is64bit)` 从 `sp` 加偏移的位置读取，不修改 `sp`；当前栈顶使用 `index = 0U`。加载默认使用 64 位寄存器，IF 条件显式使用 32 位。
+- `LdrRegisterFromRegister` 和 `StrRegisterToRegister` 使用 locals 基址 `x0`，不能用栈读取替代 `local.get`。两种加载及 locals 存储的 `index` 都是 AArch64 缩放偏移：64 位时乘 8，32 位时乘 4；Wasm locals 槽统一使用 64 位访问。
+- `StrRegisterToStack` 只写入当前栈顶，不修改 `sp`。
+- `SaveRegister` 分配一个槽并写入寄存器；`RestoreRegister` 读取后释放一个槽。
+- `local.tee` 保留栈顶；`local.set` 在写入 local 后只弹出一次。
+- 二元运算的 `LoadStack` 只弹出右操作数，保留左操作数的槽供结果覆盖；计算和结果写回不再弹栈。
+- 分支丢弃多余操作数时，先读取并保留结果，再清理多余槽，最后将结果写回新栈顶。
+- 无返回值的 Wasm 函数仍通过 `mov x0, xzr` 将宿主 ABI 返回值置为 0。
+
+#### 通用指令编码函数
+
+[OPCode.hpp](../com/OPCode.hpp) 中的 `vb` 函数统一负责 AArch64 编码，调用方传入寄存器编号和位宽，不再拼接整条机器码。
+`AddRegister`、`SubRegister`、`MulRegister`、`DivRegister` 支持独立的目标和源寄存器；`RbitRegister`、`ClzRegister` 支持 32/64 位操作。
+例如，`i32.ctz` 生成 `RbitRegister(out, 1U, 1U, false)`，再生成 `ClzRegister(out, 1U, 1U, false)`；输入为 0 时结果为 32，i64 对应结果为 64。
+
+`CsetRegister` 使用原生 `Arm64Condition`，内部处理 CSET 编码所需的条件取反。
+`MovRegister` 中寄存器 31 表示零寄存器；读取 `sp` 必须使用 `MovStackToRegister`，不能用普通寄存器移动代替。
+分支函数生成待回填指令，偏移补丁仍由 [wasm_helper.hpp](../com/wasm_helper.hpp) 在确定目标位置后完成。
+`BRANCH_IMM19_MASK` 和 `BRANCH_IMM26_MASK` 分别表示条件分支和无条件分支的立即数字段掩码。
 
 ### 小结
 - Wasm 的槽位顺序是先参数、后局部变量。

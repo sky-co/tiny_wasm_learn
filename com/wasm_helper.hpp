@@ -5,6 +5,7 @@
 #include <iostream>
 #include <iterator>
 #include <signal.h>
+#include <stdexcept>
 #include <string>
 #include <ucontext.h>
 #include <unordered_map>
@@ -162,44 +163,6 @@ inline void PrintCommands(const Commands &cmd) {
     }
 }
 
-inline void AppendByte(std::vector<uint8_t> &out, uint8_t value) {
-    out.push_back(value);
-}
-
-inline void AppendWord(std::vector<uint8_t> &out, uint32_t word) {
-    AppendByte(out, static_cast<uint8_t>(word & 0xFFU));
-    AppendByte(out, static_cast<uint8_t>((word >> 8U) & 0xFFU));
-    AppendByte(out, static_cast<uint8_t>((word >> 16U) & 0xFFU));
-    AppendByte(out, static_cast<uint8_t>((word >> 24U) & 0xFFU));
-}
-
-inline void EmitLoadLocal(std::vector<uint8_t> &out, uint32_t index) {
-    AppendWord(out, 0xF9400001U | (index << 10U)); // ldr  x1, [x0， #index * 8]
-}
-
-inline void EmitStoreLocal(std::vector<uint8_t> &out, uint32_t index) {
-    AppendWord(out, 0xF9000001U | (index << 10U)); // str  x1, [x0， #index * 8]
-}
-
-inline void EmitMovXImm(std::vector<uint8_t> &out, uint32_t reg, uint64_t imm) {
-    bool first = true;
-    for (uint32_t hw = 0; hw < 4U; ++hw) {
-        const uint32_t chunk = static_cast<uint32_t>(imm & 0xFFFFU);
-        if (chunk == 0U && !first) {
-            imm >>= 16U;
-            continue;
-        }
-        const uint32_t base = first ? 0xD2800000U : 0xF2800000U;
-        AppendWord(out, base | (hw << 21U) | (chunk << 5U) | reg);
-
-        imm >>= 16U; // Get next 16 bits in high part
-        first = false;
-        if (imm == 0U) {
-            break;
-        }
-    }
-}
-
 inline int64_t GetImmediate(size_t branch_pos, size_t target_pos) {
     const int64_t delta = static_cast<int64_t>(target_pos) - static_cast<int64_t>(branch_pos);
     const int64_t imm = delta / 4;
@@ -214,10 +177,6 @@ inline void PatchPlaceHolder(std::vector<uint8_t> &out, size_t branch_pos, uint3
     }
 }
 
-inline uint32_t GetCBZInstruction(uint32_t reg, bool is64bit) {
-    return (is64bit ? vb::CBZ_OPCODE_64BIT : vb::CBZ_OPCODE_32BIT) | reg;
-}
-
 inline bool PatchInstruction(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos, uint32_t opcode, uint32_t immediate_mask,
                              uint32_t immediate_shift) {
     const uint32_t imm = static_cast<uint32_t>(GetImmediate(branch_pos, target_pos)) & immediate_mask;
@@ -227,118 +186,89 @@ inline bool PatchInstruction(std::vector<uint8_t> &out, size_t branch_pos, size_
 }
 
 inline bool PatchCBZW1(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos) {
-    return PatchInstruction(out, branch_pos, target_pos, GetCBZInstruction(1U, false), 0x7FFFFU, 5U);
+    return PatchInstruction(out, branch_pos, target_pos, vb::GetCBZInstruction(1U, false), vb::BRANCH_IMM19_MASK, 5U);
 }
 
 inline bool PatchB(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos) {
-    return PatchInstruction(out, branch_pos, target_pos, vb::BRANCH_OPCODE, 0x3FFFFFFU, 0U);
+    return PatchInstruction(out, branch_pos, target_pos, vb::BRANCH_OPCODE, vb::BRANCH_IMM26_MASK, 0U);
 }
 
 inline size_t EmitBranchNotEqual(std::vector<uint8_t> &out) {
     const size_t branch_pos = out.size();
-    AppendWord(out, vb::BNE_OPCODE); // b.ne
+    vb::BranchNotEqual(out);
     return branch_pos;
 }
 
 inline void PatchBranchNotEqual(std::vector<uint8_t> &out, size_t branch_pos, size_t target_pos) {
-    PatchInstruction(out, branch_pos, target_pos, vb::BNE_OPCODE, 0x7FFFFU, 5U);
-}
-
-inline uint32_t GetCompareZeroInstruction(uint32_t reg, bool is64bit) {
-    const uint32_t opcode = is64bit ? vb::CMP_REG_ZERO_OPCODE_64BIT : vb::CMP_REG_ZERO_OPCODE_32BIT;
-    return (opcode | (reg << 5U));
-}
-
-inline void EmitCompareZero(std::vector<uint8_t> &out, uint32_t reg, bool is64bit) {
-    AppendWord(out, GetCompareZeroInstruction(reg, is64bit));
-}
-
-inline void EmitCompareRegisters(std::vector<uint8_t> &out, uint32_t lhs, uint32_t rhs, bool is64bit) {
-    const uint32_t opcode = is64bit ? vb::CMP_REG_OPCODE_64BIT : vb::CMP_REG_OPCODE_32BIT;
-    AppendWord(out, opcode | (rhs << 16U) | (lhs << 5U));
+    PatchInstruction(out, branch_pos, target_pos, vb::BNE_OPCODE, vb::BRANCH_IMM19_MASK, 5U);
 }
 
 inline void EmitTrapInstruction(std::vector<uint8_t> &out, TrapCode code) {
-    EmitMovXImm(out, 0U, static_cast<uint64_t>(code)); // mov x0, #trap_code
-    AppendWord(out, vb::TRAP_OPCODE);                  // brk #0; the signal handler reads the trap code from x0
-}
-
-inline void PushStack(std::vector<uint8_t> &out) {
-    AppendWord(out, 0xD10043FFU); // sub  sp, sp, #0x10
-    AppendWord(out, 0xF90003E1U); // str  x1, [sp]
-}
-
-inline void SaveRegister(std::vector<uint8_t> &out, uint32_t reg) {
-    AppendWord(out, 0xD10043FFU);               // sub sp, sp, #0x10
-    AppendWord(out, 0xF90003E0U | (reg << 0U)); // str reg, [sp]
-}
-
-inline void RestoreRegister(std::vector<uint8_t> &out, uint32_t reg) {
-    AppendWord(out, 0xF94003E0U | (reg << 0U)); // ldr reg, [sp]
-    AppendWord(out, 0x910043FFU);               // add sp, sp, #0x10
+    vb::MovRegisterImm(out, 0U, static_cast<uint64_t>(code));
+    vb::Trap(out);
 }
 
 inline void CallHelperFun(std::vector<uint8_t> &out, uint64_t fun_addr) {
     // Load the address of the helper function into x16
-    EmitMovXImm(out, 16U, fun_addr);
+    vb::MovRegisterImm(out, 16U, fun_addr);
 
     // Save LR（x30） because blr overwrites x30 and this JIT function still needs it on final ret.
-    SaveRegister(out, 30U);
+    vb::SaveRegister(out, 30U);
 
     // Enter helper function for given operation
-    AppendWord(out, 0xD63F0200U); // blr x16
+    vb::BlrRegister(out, 16U); // blr x16
 
     // Restore LR（x30） after returning from the helper function
-    RestoreRegister(out, 30U);
+    vb::RestoreRegister(out, 30U);
 }
 
 inline void EmitLocalGet(std::vector<uint8_t> &out, uint32_t index) {
-    EmitLoadLocal(out, index);
-    PushStack(out);
+    vb::LdrRegisterFromRegister(out, 1U, index);
+    vb::PushStack(out);
 }
 
 inline void EmitGlobalGet(std::vector<uint8_t> &out, uint32_t index) {
     // Save x0 (locals base pointer) across helper call.
-    SaveRegister(out, 0U);
+    vb::SaveRegister(out, 0U);
 
-    EmitMovXImm(out, 0U, index);
+    vb::MovRegisterImm(out, 0U, index);
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmGlobalGetHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    AppendWord(out, 0xAA0003E1U);                                         // mov x1, x0
+    vb::MovRegister(out, 1U, 0U);
 
     // Restore x0 (locals base pointer) after helper call.
-    RestoreRegister(out, 0U);
+    vb::RestoreRegister(out, 0U);
 
-    PushStack(out);
+    vb::PushStack(out);
 }
 
 inline void EmitLocalTee(std::vector<uint8_t> &out, uint32_t index) {
-    AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
-    EmitStoreLocal(out, index);   // store x1 into the local variable at the given index
+    vb::LdrRegisterFromStack(out, 1U, 0U);
+    vb::StrRegisterToRegister(out, 1U, index); // store x1 into the local variable at the given index
 }
 
 inline void EmitLocalSet(std::vector<uint8_t> &out, uint32_t index) {
     EmitLocalTee(out, index);
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+    vb::IncreaseStack(out); // pop stack after setting local
 }
 
 inline void EmitGlobalSet(std::vector<uint8_t> &out, uint32_t index) {
-    AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+    vb::LdrRegisterFromStack(out, 1U, 0U);
+    vb::IncreaseStack(out); // pop stack after loading x1
 
     // Save x0 (locals base pointer) across helper call.
-    SaveRegister(out, 0U);
+    vb::SaveRegister(out, 0U);
 
-    EmitMovXImm(out, 0U, index);
+    vb::MovRegisterImm(out, 0U, index);
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmGlobalSetHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
     // Restore x0 (locals base pointer) after helper call.
-    RestoreRegister(out, 0U);
+    vb::RestoreRegister(out, 0U);
 }
 
 inline void LoadStack(std::vector<uint8_t> &out) {
-    AppendWord(out, 0xF94003E2U); // ldr x2, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10 -> pop stack
-    AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
+    vb::LdrRegisterFromStack(out, 2U, 0U);
+    vb::IncreaseStack(out); // pop stack after loading x2
+    vb::LdrRegisterFromStack(out, 1U, 0U);
 }
 
 inline void EmitAdd(std::vector<uint8_t> &out, vb::OPCode op) {
@@ -346,14 +276,14 @@ inline void EmitAdd(std::vector<uint8_t> &out, vb::OPCode op) {
 
     if (op == vb::OPCode::I32_ADD) {
         // add w1, w1, w2
-        AppendWord(out, 0x0B020021U);
+        vb::AddRegister(out, 1U, 1U, 2U, false);
     } else if (op == vb::OPCode::I64_ADD) {
         // add x1, x1, x2
-        AppendWord(out, 0x8B020021U);
+        vb::AddRegister(out, 1U, 1U, 2U);
     }
 
     // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
-    AppendWord(out, 0xF90003E1U);
+    vb::StrRegisterToStack(out, 1U);
 }
 
 inline void EmitSub(std::vector<uint8_t> &out, vb::OPCode op) {
@@ -361,14 +291,14 @@ inline void EmitSub(std::vector<uint8_t> &out, vb::OPCode op) {
 
     if (op == vb::OPCode::I32_SUB) {
         // sub w1, w1, w2
-        AppendWord(out, 0x4B020021U);
+        vb::SubRegister(out, 1U, 1U, 2U, false);
     } else if (op == vb::OPCode::I64_SUB) {
         // sub x1, x1, x2
-        AppendWord(out, 0xCB020021U);
+        vb::SubRegister(out, 1U, 1U, 2U);
     }
 
     // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
-    AppendWord(out, 0xF90003E1U);
+    vb::StrRegisterToStack(out, 1U);
 }
 
 inline void EmitMul(std::vector<uint8_t> &out, vb::OPCode op) {
@@ -377,34 +307,34 @@ inline void EmitMul(std::vector<uint8_t> &out, vb::OPCode op) {
     // mul w1, w1, w2
     if (op == vb::OPCode::I32_MUL) {
         // mul w1, w1, w2
-        AppendWord(out, 0x1B027C21U);
+        vb::MulRegister(out, 1U, 1U, 2U, false);
     } else if (op == vb::OPCode::I64_MUL) {
         // mul x1, x1, x2
-        AppendWord(out, 0x9B027C21U);
+        vb::MulRegister(out, 1U, 1U, 2U);
     }
 
     // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
     // 写入 w1 同时将 x1 高 32 位清零
-    AppendWord(out, 0xF90003E1U);
+    vb::StrRegisterToStack(out, 1U);
 }
 
 inline void EmitDiv(std::vector<uint8_t> &out, vb::OPCode op) {
     LoadStack(out);
 
     const bool is64bit = (op == vb::OPCode::I64_DIV_S || op == vb::OPCode::I64_DIV_U);
-    EmitCompareZero(out, 2U, is64bit);
+    vb::CompareZero(out, 2U, is64bit);
     const size_t nonzero_divisor = EmitBranchNotEqual(out);
     EmitTrapInstruction(out, TrapCode::IntegerDivideByZero);
     PatchBranchNotEqual(out, nonzero_divisor, out.size());
 
     const bool is_signed = (op == vb::OPCode::I32_DIV_S || op == vb::OPCode::I64_DIV_S);
     if (is_signed) {
-        EmitMovXImm(out, 3U, is64bit ? 0x8000000000000000ULL : 0x80000000U);
-        EmitCompareRegisters(out, 1U, 3U, is64bit);
+        vb::MovRegisterImm(out, 3U, is64bit ? 0x8000000000000000ULL : 0x80000000U);
+        vb::CompareRegisters(out, 1U, 3U, is64bit);
         const size_t non_minimum = EmitBranchNotEqual(out);
 
-        EmitMovXImm(out, 3U, is64bit ? UINT64_MAX : UINT32_MAX);
-        EmitCompareRegisters(out, 2U, 3U, is64bit);
+        vb::MovRegisterImm(out, 3U, is64bit ? UINT64_MAX : UINT32_MAX);
+        vb::CompareRegisters(out, 2U, 3U, is64bit);
         const size_t non_minus_one = EmitBranchNotEqual(out);
 
         EmitTrapInstruction(out, TrapCode::IntegerOverflow);
@@ -412,43 +342,42 @@ inline void EmitDiv(std::vector<uint8_t> &out, vb::OPCode op) {
         PatchBranchNotEqual(out, non_minus_one, out.size());
     }
 
-    const uint32_t div_opcode = is_signed ? (is64bit ? 0x9AC20C21U : 0x1AC20C21U) : (is64bit ? 0x9AC20821U : 0x1AC20821U);
-    AppendWord(out, div_opcode); // 32-bit forms use w registers; 64-bit forms use x registers.
-    AppendWord(out, 0xF90003E1U);
+    vb::DivRegister(out, 1U, 1U, 2U, is64bit, is_signed);
+    vb::StrRegisterToStack(out, 1U);
 }
 
-inline uint32_t GetCSetWord32(const CondCode cc) {
+inline vb::Arm64Condition GetArm64Condition(const CondCode cc) {
     switch (cc) {
     case CondCode::NE:
-        return 0x1A9F07E1U;
+        return vb::Arm64Condition::NE;
     case CondCode::EQ:
-        return 0x1A9F17E1U;
+        return vb::Arm64Condition::EQ;
     case CondCode::CC:
-        return 0x1A9F27E1U;
+        return vb::Arm64Condition::CC;
     case CondCode::CS:
-        return 0x1A9F37E1U;
+        return vb::Arm64Condition::CS;
     case CondCode::PL:
-        return 0x1A9F47E1U;
+        return vb::Arm64Condition::PL;
     case CondCode::MI:
-        return 0x1A9F57E1U;
+        return vb::Arm64Condition::MI;
     case CondCode::VC:
-        return 0x1A9F67E1U;
+        return vb::Arm64Condition::VC;
     case CondCode::VS:
-        return 0x1A9F77E1U;
+        return vb::Arm64Condition::VS;
     case CondCode::LS:
-        return 0x1A9F87E1U;
+        return vb::Arm64Condition::LS;
     case CondCode::HI:
-        return 0x1A9F97E1U;
+        return vb::Arm64Condition::HI;
     case CondCode::LT:
-        return 0x1A9FA7E1U;
+        return vb::Arm64Condition::LT;
     case CondCode::GE:
-        return 0x1A9FB7E1U;
+        return vb::Arm64Condition::GE;
     case CondCode::LE:
-        return 0x1A9FC7E1U;
+        return vb::Arm64Condition::LE;
     case CondCode::GT:
-        return 0x1A9FD7E1U;
+        return vb::Arm64Condition::GT;
     default:
-        UNREACHABLE(0U, "Unsupported Cond Code: " << static_cast<uint16_t>(cc));
+        throw std::invalid_argument("Unsupported Cond Code: " + std::to_string(static_cast<uint16_t>(cc)));
     }
 }
 
@@ -457,20 +386,20 @@ inline void EmitCondCompareSet(std::vector<uint8_t> &out, vb::OPCode op, const C
     if (op == vb::OPCode::I32_LT_S || op == vb::OPCode::I32_GE_S || op == vb::OPCode::I32_LE_U || op == vb::OPCode::I32_EQ ||
         op == vb::OPCode::I32_GT_U) {
         // cmp w1, w2
-        AppendWord(out, 0x6B02003FU);
+        vb::CompareRegisters(out, 1U, 2U, false);
         // cset w1, <cc>
-        AppendWord(out, GetCSetWord32(cc));
+        vb::CsetRegister(out, 1U, GetArm64Condition(cc), false);
     } else if (op == vb::OPCode::I64_LE_U || op == vb::OPCode::I64_EQ || op == vb::OPCode::I64_GT_U) {
         // cmp x1, x2
-        AppendWord(out, 0xEB02003FU);
+        vb::CompareRegisters(out, 1U, 2U);
         // cset x1, <cc>
-        AppendWord(out, GetCSetWord32(cc) | 0x80000000U);
+        vb::CsetRegister(out, 1U, GetArm64Condition(cc));
     } else {
         UNREACHABLE(, "Unsupported opcode for cond compare: " << static_cast<unsigned>(op));
     }
 
     // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]） (写回 Wasm 操作数栈)
-    AppendWord(out, 0xF90003E1U);
+    vb::StrRegisterToStack(out, 1U);
 }
 
 inline void EmitLeU(std::vector<uint8_t> &out, vb::OPCode op) {
@@ -499,46 +428,43 @@ inline void EmitGeS(std::vector<uint8_t> &out, vb::OPCode op) {
 
 inline void EmitCtz(std::vector<uint8_t> &out, vb::OPCode op) {
     // Unary operation: replace the top stack value without popping a slot.
-    AppendWord(out, 0xF94003E1U);
+    vb::LdrRegisterFromStack(out, 1U, 0U, true); // ldr x1, [sp]
     if (op == vb::OPCode::I32_CTZ) {
         // rbit w1, w1
-        AppendWord(out, 0x5AC00021U);
+        vb::RbitRegister(out, 1U, 1U, false);
         // clz w1, w1
-        AppendWord(out, 0x5AC01021U);
+        vb::ClzRegister(out, 1U, 1U, false);
     } else if (op == vb::OPCode::I64_CTZ) {
         // rbit x1, x1
-        AppendWord(out, 0xDAC00021U);
+        vb::RbitRegister(out, 1U, 1U);
         // clz x1, x1
-        AppendWord(out, 0xDAC01021U);
+        vb::ClzRegister(out, 1U, 1U);
     }
     // str x1, [sp]  把当前 x1 的值写回栈顶槽位（[sp]）
-    AppendWord(out, 0xF90003E1U);
+    vb::StrRegisterToStack(out, 1U);
 }
 
 inline void EmitEqz(std::vector<uint8_t> &out, vb::OPCode op) {
-    AppendWord(out, 0xF94003E1U); // ldr x1, [sp]
-    if (op == vb::OPCode::I32_EQZ) {
-        AppendWord(out, 0x7100003FU); // cmp w1, #0
-    } else if (op == vb::OPCode::I64_EQZ) {
-        AppendWord(out, 0xF100003FU); // cmp x1, #0
-    }
-    AppendWord(out, 0x1A9F17E1U); // cset w1, eq
-    AppendWord(out, 0xF90003E1U); // str x1, [sp]
+    const bool is64bit = op == vb::OPCode::I64_EQZ;
+    vb::LdrRegisterFromStack(out, 1U, 0U, is64bit);
+    vb::CompareZero(out, 1U, is64bit);
+    vb::CsetRegister(out, 1U, vb::Arm64Condition::EQ, false);
+    vb::StrRegisterToStack(out, 1U);  // str x1, [sp]
 }
 
 inline size_t EmitIF(std::vector<uint8_t> &out) {
-    AppendWord(out, 0xB94003E1U); // ldr w1, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+    vb::LdrRegisterFromStack(out, 1U, 0U, false);
+    vb::IncreaseStack(out);
     const size_t branch_pos = out.size();
     // cbz w1, <else_or_end_if>; imm19 is patched after the else/end target is known.
-    AppendWord(out, 0x34000001U); // cbz w1, 0x0
+    vb::CbzRegister(out, 1U, false);
     return branch_pos;
 }
 
 inline size_t EmitELSE(std::vector<uint8_t> &out, size_t branch_pos) {
     const size_t jump_to_end_pos = out.size();
     // b <end_if>; imm26 is patched at END when the end_if address is known.
-    AppendWord(out, vb::BRANCH_OPCODE); // b 0x0
+    vb::Branch(out);
     if (!PatchCBZW1(out, branch_pos, out.size())) {
         return static_cast<size_t>(-1);
     }
@@ -549,7 +475,7 @@ inline void EmitStackCleanup(std::vector<uint8_t> &out, size_t slots) {
     while (slots != 0U) {
         const size_t chunk = slots > Max_Chunk_Size ? Max_Chunk_Size : slots;
         // add sp, sp, #(chunk * Slot_Size) -> MaxSize = Max_Chunk_Size(255) × Slot_Size(16) = 4080
-        AppendWord(out, 0x910003FFU | (static_cast<uint32_t>(chunk * Slot_Size) << 10U));
+        vb::AddStackImmediate(out, static_cast<uint32_t>(chunk * Slot_Size));
         slots -= chunk;
     }
 }
@@ -557,9 +483,11 @@ inline void EmitStackCleanup(std::vector<uint8_t> &out, size_t slots) {
 inline void EmitReturn(std::vector<uint8_t> &out, const CompiledFunctions &func, size_t stack_depth) {
     // Empty -> no results
     // Non empty -> load result into x0 before ret(ldr x0, [sp])
-    AppendWord(out, func.results.empty() ? 0xAA1F03E0U : 0xF94003E0U);
+    if (!func.results.empty()) {
+        vb::LdrRegisterFromStack(out, 0U, 0U);
+    }
     EmitStackCleanup(out, stack_depth);
-    AppendWord(out, 0xD65F03C0U); // ret
+    vb::Return(out); // ret
 }
 
 inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFunctions> &functions, const Instruction &instr, size_t &stack_depth) {
@@ -572,25 +500,25 @@ inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFuncti
     const size_t arg_count = callee.params.size();
     const size_t result_count = callee.results.size();
 
-    AppendWord(out, 0x910003E1U); // mov x1, sp -> store stack top address into x1
+    vb::MovStackToRegister(out, 1U);
     // Save x0 (locals base pointer) across helper call.
-    SaveRegister(out, 0U);
+    vb::SaveRegister(out, 0U);
 
-    EmitMovXImm(out, 0U, instr.index);
-    EmitMovXImm(out, 2U, arg_count);
+    vb::MovRegisterImm(out, 0U, instr.index);
+    vb::MovRegisterImm(out, 2U, arg_count);
 
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmCallHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
-    AppendWord(out, 0xAA0003E3U); // mov x3, x0
+    vb::MovRegister(out, 3U, 0U);
 
     // Restore x0 (locals base pointer) after helper call.
-    RestoreRegister(out, 0U);
+    vb::RestoreRegister(out, 0U);
 
     EmitStackCleanup(out, arg_count);
     stack_depth -= arg_count;
     if (result_count != 0U) {
-        AppendWord(out, 0xAA0303E1U); // mov x1, x3
-        PushStack(out);
+        vb::MovRegister(out, 1U, 3U);
+        vb::PushStack(out);
         ++stack_depth;
     }
     return true;
@@ -607,26 +535,27 @@ inline bool EmitCallIndirect(std::vector<uint8_t> &out, const std::vector<Compil
     const size_t arg_count = callee.params.size();
     const size_t result_count = callee.results.size();
 
-    AppendWord(out, 0xF94003E1U); // ldr x1, [sp] -> load table index from stack top into x1
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10 -> pop table index from stack
-    AppendWord(out, 0x910003E2U); // mov x2, sp -> pass argument stack top pointer in x2
+    vb::LdrRegisterFromStack(out, 1U, 0U); // ldr x1, [sp] -> load table index from stack top into x1
+    vb::IncreaseStack(out);                // pop table index from stack
+
+    vb::MovStackToRegister(out, 2U);
 
     // Save x0 (locals base pointer) across helper call.
-    SaveRegister(out, 0U);
+    vb::SaveRegister(out, 0U);
 
-    EmitMovXImm(out, 0U, arg_count);                                         // load argument count into x3
+    vb::MovRegisterImm(out, 0U, arg_count);
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmCallIndirectHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
-    AppendWord(out, 0xAA0003E3U); // mov x3, x0
+    vb::MovRegister(out, 3U, 0U);
 
     // Restore x0 (locals base pointer) after helper call.
-    RestoreRegister(out, 0U);
+    vb::RestoreRegister(out, 0U);
 
     EmitStackCleanup(out, arg_count);
     stack_depth -= (arg_count + 1U);
     if (result_count != 0U) {
-        AppendWord(out, 0xAA0303E1U); // mov x1, x3
-        PushStack(out);
+        vb::MovRegister(out, 1U, 3U);
+        vb::PushStack(out);
         ++stack_depth;
     }
     return true;
@@ -662,8 +591,8 @@ inline std::vector<uint8_t> CompileInstructions(size_t module_func_idx, const Co
             break;
         case vb::OPCode::I32_CONST:
         case vb::OPCode::I64_CONST:
-            EmitMovXImm(out, 1U, static_cast<uint64_t>(instr.immediate));
-            PushStack(out);
+            vb::MovRegisterImm(out, 1U, static_cast<uint64_t>(instr.immediate));
+            vb::PushStack(out);
             ++stack_depth;
             break;
         case vb::OPCode::CALL:
@@ -817,19 +746,19 @@ inline std::vector<uint8_t> CompileInstructions(size_t module_func_idx, const Co
                 }
                 if (target.opcode == vb::OPCode::LOOP) {
                     const size_t branch_pos = out.size();
-                    AppendWord(out, vb::BRANCH_OPCODE);
+                    vb::Branch(out);
                     PatchB(out, branch_pos, target.loop_head_pos);
                 } else {
                     const size_t discarded = stack_depth - target.stack_depth - target.result_count;
                     if (target.result_count != 0U && discarded != 0U) {
-                        AppendWord(out, 0xF94003E1U);
+                        vb::LdrRegisterFromStack(out, 1U, 0U);
                     }
                     EmitStackCleanup(out, discarded);
                     if (target.result_count != 0U && discarded != 0U) {
-                        AppendWord(out, 0xF90003E1U);
+                        vb::StrRegisterToStack(out, 1U);
                     }
                     target.branches.push_back(out.size());
-                    AppendWord(out, vb::BRANCH_OPCODE);
+                    vb::Branch(out);
                 }
             }
             if (conditional && !PatchCBZW1(out, skip_pos, out.size())) {

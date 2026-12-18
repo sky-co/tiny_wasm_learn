@@ -19,6 +19,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <vector>
 
 #include "BranchCondition.hpp"
 
@@ -34,6 +35,9 @@ constexpr uint32_t CBZ_OPCODE_64BIT = 0xB4000000U;          // cbz x0, 0x0
 constexpr uint32_t CMP_REG_ZERO_OPCODE_32BIT = 0x7100001FU; // cmp w0, #0
 constexpr uint32_t CMP_REG_ZERO_OPCODE_64BIT = 0xF100001FU; // cmp x0, #0
 constexpr uint32_t TRAP_OPCODE = 0xD4200000U;               // brk #0
+
+constexpr uint32_t BRANCH_IMM19_MASK = 0x7FFFFU;   // CBZ and B.cond immediate field
+constexpr uint32_t BRANCH_IMM26_MASK = 0x3FFFFFFU; // B immediate field
 
 ///
 /// @brief WebAssembly OPCodes and their basic encoding
@@ -347,6 +351,169 @@ inline bool opcodeIsLoad32(OPCode const opcode) VB_NOEXCEPT {
     bool const isLoad32{((opcode == OPCode::I32_LOAD) || (opcode == OPCode::F32_LOAD)) ||
                         ((opcodeVal >= static_cast<uint32_t>(OPCode::I32_LOAD8_S)) && (opcodeVal <= static_cast<uint32_t>(OPCode::I32_LOAD16_U)))};
     return isLoad32;
+}
+
+inline void AppendByte(std::vector<uint8_t> &out, uint8_t value) {
+    out.push_back(value);
+}
+
+inline void AppendWord(std::vector<uint8_t> &out, uint32_t word) {
+    AppendByte(out, static_cast<uint8_t>(word & 0xFFU));
+    AppendByte(out, static_cast<uint8_t>((word >> 8U) & 0xFFU));
+    AppendByte(out, static_cast<uint8_t>((word >> 16U) & 0xFFU));
+    AppendByte(out, static_cast<uint8_t>((word >> 24U) & 0xFFU));
+}
+
+enum class Arm64Condition : uint32_t {
+    EQ = 0U,
+    NE = 1U,
+    CS = 2U,
+    CC = 3U,
+    MI = 4U,
+    PL = 5U,
+    VS = 6U,
+    VC = 7U,
+    HI = 8U,
+    LS = 9U,
+    GE = 10U,
+    LT = 11U,
+    GT = 12U,
+    LE = 13U,
+};
+
+inline void MovRegister(std::vector<uint8_t> &out, uint32_t dest, uint32_t src, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0xAA0003E0U : 0x2A0003E0U) | (src << 16U) | dest);
+}
+
+inline void MovStackToRegister(std::vector<uint8_t> &out, uint32_t dest) {
+    AppendWord(out, 0x910003E0U | dest); // add dest, sp, #0; register 31 here means SP, not XZR.
+}
+
+inline void MovRegisterImm(std::vector<uint8_t> &out, uint32_t reg, uint64_t imm) {
+    bool first = true;
+    for (uint32_t hw = 0U; hw < 4U; ++hw) {
+        const uint32_t chunk = static_cast<uint32_t>(imm & 0xFFFFU);
+        if (chunk == 0U && !first) {
+            imm >>= 16U;
+            continue;
+        }
+        const uint32_t base = first ? 0xD2800000U : 0xF2800000U;
+        AppendWord(out, base | (hw << 21U) | (chunk << 5U) | reg);
+        imm >>= 16U;
+        first = false;
+        if (imm == 0U) {
+            break;
+        }
+    }
+}
+
+inline void AddRegister(std::vector<uint8_t> &out, uint32_t dest, uint32_t lhs, uint32_t rhs, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0x8B000000U : 0x0B000000U) | (rhs << 16U) | (lhs << 5U) | dest);
+}
+
+inline void SubRegister(std::vector<uint8_t> &out, uint32_t dest, uint32_t lhs, uint32_t rhs, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0xCB000000U : 0x4B000000U) | (rhs << 16U) | (lhs << 5U) | dest);
+}
+
+inline void MulRegister(std::vector<uint8_t> &out, uint32_t dest, uint32_t lhs, uint32_t rhs, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0x9B007C00U : 0x1B007C00U) | (rhs << 16U) | (lhs << 5U) | dest);
+}
+
+inline void DivRegister(std::vector<uint8_t> &out, uint32_t dest, uint32_t lhs, uint32_t rhs, bool is64bit, bool is_signed) {
+    const uint32_t opcode = is_signed ? (is64bit ? 0x9AC00C00U : 0x1AC00C00U) : (is64bit ? 0x9AC00800U : 0x1AC00800U);
+    AppendWord(out, opcode | (rhs << 16U) | (lhs << 5U) | dest);
+}
+
+inline void CompareZero(std::vector<uint8_t> &out, uint32_t reg, bool is64bit = true) {
+    AppendWord(out, (is64bit ? CMP_REG_ZERO_OPCODE_64BIT : CMP_REG_ZERO_OPCODE_32BIT) | (reg << 5U));
+}
+
+inline void CompareRegisters(std::vector<uint8_t> &out, uint32_t lhs, uint32_t rhs, bool is64bit = true) {
+    AppendWord(out, (is64bit ? CMP_REG_OPCODE_64BIT : CMP_REG_OPCODE_32BIT) | (rhs << 16U) | (lhs << 5U));
+}
+
+inline void CsetRegister(std::vector<uint8_t> &out, uint32_t dest, Arm64Condition condition, bool is64bit = true) {
+    const uint32_t inverted_condition = static_cast<uint32_t>(condition) ^ 1U;
+    AppendWord(out, (is64bit ? 0x9A9F07E0U : 0x1A9F07E0U) | (inverted_condition << 12U) | dest);
+}
+
+inline void RbitRegister(std::vector<uint8_t> &out, uint32_t dest, uint32_t src, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0xDAC00000U : 0x5AC00000U) | (src << 5U) | dest);
+}
+
+inline void ClzRegister(std::vector<uint8_t> &out, uint32_t dest, uint32_t src, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0xDAC01000U : 0x5AC01000U) | (src << 5U) | dest);
+}
+
+inline uint32_t GetCBZInstruction(uint32_t reg, bool is64bit) {
+    return (is64bit ? CBZ_OPCODE_64BIT : CBZ_OPCODE_32BIT) | reg;
+}
+
+inline void CbzRegister(std::vector<uint8_t> &out, uint32_t reg, bool is64bit = true) {
+    AppendWord(out, GetCBZInstruction(reg, is64bit));
+}
+
+inline void Branch(std::vector<uint8_t> &out) {
+    AppendWord(out, BRANCH_OPCODE);
+}
+
+inline void BranchNotEqual(std::vector<uint8_t> &out) {
+    AppendWord(out, BNE_OPCODE);
+}
+
+inline void Trap(std::vector<uint8_t> &out) {
+    AppendWord(out, TRAP_OPCODE);
+}
+
+inline void AddStackImmediate(std::vector<uint8_t> &out, uint32_t bytes) {
+    AppendWord(out, 0x910003FFU | (bytes << 10U));
+}
+
+inline void DecreaseStack(std::vector<uint8_t> &out) {
+    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10 -> allocate 16 bytes on the stack(push stack)
+}
+
+inline void IncreaseStack(std::vector<uint8_t> &out) {
+    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10 -> deallocate 16 bytes from the stack(pop stack)
+}
+
+inline void StrRegisterToStack(std::vector<uint8_t> &out, uint32_t reg) {
+    AppendWord(out, 0xF90003E0U | (reg << 0U)); // str reg, [sp]
+}
+
+inline void StrRegisterToRegister(std::vector<uint8_t> &out, uint32_t reg, uint32_t index, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0xF9000000U : 0xB9000000U) | reg | (index << 10U)); // str x/w reg, [x0, #scaled index]
+}
+
+inline void LdrRegisterFromRegister(std::vector<uint8_t> &out, uint32_t reg, uint32_t index, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0xF9400000U : 0xB9400000U) | reg | (index << 10U)); // ldr x/w reg, [x0, #scaled index]
+}
+
+inline void LdrRegisterFromStack(std::vector<uint8_t> &out, uint32_t reg, uint32_t index, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0xF94003E0U : 0xB94003E0U) | (reg << 0U) | (index << 10U)); // ldr x/w reg, [sp]
+}
+
+inline void PushStack(std::vector<uint8_t> &out) {
+    DecreaseStack(out);
+    StrRegisterToStack(out, 1U);
+}
+
+inline void SaveRegister(std::vector<uint8_t> &out, uint32_t reg) {
+    DecreaseStack(out);
+    StrRegisterToStack(out, reg);
+}
+
+inline void RestoreRegister(std::vector<uint8_t> &out, uint32_t reg) {
+    LdrRegisterFromStack(out, reg, 0U);
+    IncreaseStack(out);
+}
+
+inline void Return(std::vector<uint8_t> &out) {
+    vb::AppendWord(out, 0xD65F03C0U); // ret
+}
+
+inline void BlrRegister(std::vector<uint8_t> &out, uint32_t reg) {
+    AppendWord(out, 0xD63F0000U | (reg << 5U)); // blr reg
 }
 
 } // namespace vb
