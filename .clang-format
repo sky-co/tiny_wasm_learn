@@ -104,6 +104,8 @@ SpaceAfterCStyleCast: false
 SpaceAfterLogicalNot: false
 SpaceAfterTemplateKeyword: true
 SpaceBeforeAssignmentOperators: true
+# Keep direct-list initializers tight: value{}.
+# Use "struct T value = {};" for elaborated types to avoid clang-format 18/19 spacing differences.
 SpaceBeforeCpp11BracedList: false
 SpaceBeforeCtorInitializerColon: true
 SpaceBeforeInheritanceColon: true

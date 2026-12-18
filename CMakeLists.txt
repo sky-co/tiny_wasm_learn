@@ -234,6 +234,11 @@ if(CLANG_TIDY)
         else()
             set(tidy_standard -std=c11)
         endif()
+        set(tidy_target_args)
+        # Keep Chapter00/01 native; analyze the JIT and shared headers as AArch64.
+        if(source MATCHES "/(Chapter(0[2-9]|[1-9][0-9])|com|tests)/")
+            set(tidy_target_args --target=aarch64-linux-gnu)
+        endif()
         list(APPEND tidy_commands
             COMMAND ${CLANG_TIDY}
                 --config-file=${CMAKE_SOURCE_DIR}/.clang-tidy
@@ -241,6 +246,7 @@ if(CLANG_TIDY)
                 ${source}
                 --
                 ${tidy_standard}
+                ${tidy_target_args}
         )
     endforeach()
     add_custom_target(check-tidy

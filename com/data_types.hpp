@@ -88,8 +88,8 @@ struct Instruction {
 };
 
 struct GlobalType {
-    WasmValueType val_type;
-    uint8_t mut;
+    WasmValueType val_type{};
+    uint8_t mut = 0U;
     Instruction initial; // initial expression for the global variable
 };
 

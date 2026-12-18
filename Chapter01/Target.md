@@ -50,8 +50,22 @@ xargs -0 -r -n 1 sh -c '
 
 ### Code static checker
 
+Run the repository's configured checks:
+
 ```shell
-set(CMAKE_CXX_CLANG_TIDY clang-tidy --config-file ${CMAKE_CURRENT_LIST_DIR}/.clang-tidy "--header-filter=${CMAKE_CURRENT_LIST_DIR}/(src|tests)/.*")
+cmake -S . -B build
+cmake --build build --target check-tidy
+```
+
+Chapter00/01 are analyzed using the host target. JIT chapters, shared headers, and tests use
+`--target=aarch64-linux-gnu`, with the installed AArch64 GCC/G++ toolchain providing the target headers.
+This is required for platform-specific definitions such as `ucontext_t::uc_mcontext.regs`; on x86_64,
+the host signal context has a different layout.
+
+To check a single JIT source, use the same target:
+
+```shell
+clang-tidy Chapter02/chapter02_main.cpp -- -std=c++17 --target=aarch64-linux-gnu
 ```
 
 ### Code dynamic checker

@@ -4,7 +4,6 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <signal.h>
 #include <stdexcept>
 #include <string>
 #include <ucontext.h>
@@ -15,8 +14,8 @@
 #include "data_types.hpp"
 #include "json_helper.hpp"
 
-sigjmp_buf *g_wasm_trap_env = nullptr;
-CompiledModule *g_active_module = nullptr;
+inline sigjmp_buf *g_wasm_trap_env = nullptr;
+inline CompiledModule *g_active_module = nullptr;
 
 inline void RaiseTrap(TrapCode code) {
     if (g_wasm_trap_env != nullptr) {
@@ -34,7 +33,7 @@ inline void WasmTrapSignalHandler(int signal, siginfo_t *info, void *context) {
 }
 
 inline bool InstallWasmTrapSignalHandler(struct sigaction &previous_action) {
-    struct sigaction action {};
+    struct sigaction action = {};
     action.sa_sigaction = WasmTrapSignalHandler;
     action.sa_flags = SA_SIGINFO;
     sigemptyset(&action.sa_mask);
@@ -449,7 +448,7 @@ inline void EmitEqz(std::vector<uint8_t> &out, vb::OPCode op) {
     vb::LdrRegisterFromStack(out, 1U, 0U, is64bit);
     vb::CompareZero(out, 1U, is64bit);
     vb::CsetRegister(out, 1U, vb::Arm64Condition::EQ, false);
-    vb::StrRegisterToStack(out, 1U);  // str x1, [sp]
+    vb::StrRegisterToStack(out, 1U); // str x1, [sp]
 }
 
 inline size_t EmitIF(std::vector<uint8_t> &out) {
@@ -893,7 +892,7 @@ inline CompiledModule ParseWasm(const std::string &file_path) {
 
 inline bool RunAssert(const Module &module, CompiledModule &compiled) {
     bool res = true;
-    struct sigaction previous_action {};
+    struct sigaction previous_action = {};
     if (!InstallWasmTrapSignalHandler(previous_action)) {
         return false;
     }
