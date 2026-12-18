@@ -268,20 +268,28 @@ inline void PushStack(std::vector<uint8_t> &out) {
     AppendWord(out, 0xF90003E1U); // str  x1, [sp]
 }
 
+inline void SaveRegister(std::vector<uint8_t> &out, uint32_t reg) {
+    AppendWord(out, 0xD10043FFU);               // sub sp, sp, #0x10
+    AppendWord(out, 0xF90003E0U | (reg << 0U)); // str reg, [sp]
+}
+
+inline void RestoreRegister(std::vector<uint8_t> &out, uint32_t reg) {
+    AppendWord(out, 0xF94003E0U | (reg << 0U)); // ldr reg, [sp]
+    AppendWord(out, 0x910043FFU);               // add sp, sp, #0x10
+}
+
 inline void CallHelperFun(std::vector<uint8_t> &out, uint64_t fun_addr) {
     // Load the address of the helper function into x16
     EmitMovXImm(out, 16U, fun_addr);
 
     // Save LR（x30） because blr overwrites x30 and this JIT function still needs it on final ret.
-    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
-    AppendWord(out, 0xF90003FEU); // str x30, [sp]
+    SaveRegister(out, 30U);
 
     // Enter helper function for given operation
     AppendWord(out, 0xD63F0200U); // blr x16
 
     // Restore LR（x30） after returning from the helper function
-    AppendWord(out, 0xF94003FEU); // ldr x30, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+    RestoreRegister(out, 30U);
 }
 
 inline void EmitLocalGet(std::vector<uint8_t> &out, uint32_t index) {
@@ -291,16 +299,14 @@ inline void EmitLocalGet(std::vector<uint8_t> &out, uint32_t index) {
 
 inline void EmitGlobalGet(std::vector<uint8_t> &out, uint32_t index) {
     // Save x0 (locals base pointer) across helper call.
-    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
-    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+    SaveRegister(out, 0U);
 
     EmitMovXImm(out, 0U, index);
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmGlobalGetHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
     AppendWord(out, 0xAA0003E1U);                                         // mov x1, x0
 
     // Restore x0 (locals base pointer) after helper call.
-    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+    RestoreRegister(out, 0U);
 
     PushStack(out);
 }
@@ -320,15 +326,13 @@ inline void EmitGlobalSet(std::vector<uint8_t> &out, uint32_t index) {
     AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
 
     // Save x0 (locals base pointer) across helper call.
-    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
-    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+    SaveRegister(out, 0U);
 
     EmitMovXImm(out, 0U, index);
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmGlobalSetHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
     // Restore x0 (locals base pointer) after helper call.
-    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+    RestoreRegister(out, 0U);
 }
 
 inline void LoadStack(std::vector<uint8_t> &out) {
@@ -570,8 +574,7 @@ inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFuncti
 
     AppendWord(out, 0x910003E1U); // mov x1, sp -> store stack top address into x1
     // Save x0 (locals base pointer) across helper call.
-    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
-    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+    SaveRegister(out, 0U);
 
     EmitMovXImm(out, 0U, instr.index);
     EmitMovXImm(out, 2U, arg_count);
@@ -581,8 +584,7 @@ inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFuncti
     AppendWord(out, 0xAA0003E3U); // mov x3, x0
 
     // Restore x0 (locals base pointer) after helper call.
-    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+    RestoreRegister(out, 0U);
 
     EmitStackCleanup(out, arg_count);
     stack_depth -= arg_count;
@@ -610,8 +612,7 @@ inline bool EmitCallIndirect(std::vector<uint8_t> &out, const std::vector<Compil
     AppendWord(out, 0x910003E2U); // mov x2, sp -> pass argument stack top pointer in x2
 
     // Save x0 (locals base pointer) across helper call.
-    AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10
-    AppendWord(out, 0xF90003E0U); // str x0, [sp]
+    SaveRegister(out, 0U);
 
     EmitMovXImm(out, 0U, arg_count);                                         // load argument count into x3
     CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmCallIndirectHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
@@ -619,8 +620,7 @@ inline bool EmitCallIndirect(std::vector<uint8_t> &out, const std::vector<Compil
     AppendWord(out, 0xAA0003E3U); // mov x3, x0
 
     // Restore x0 (locals base pointer) after helper call.
-    AppendWord(out, 0xF94003E0U); // ldr x0, [sp]
-    AppendWord(out, 0x910043FFU); // add sp, sp, #0x10
+    RestoreRegister(out, 0U);
 
     EmitStackCleanup(out, arg_count);
     stack_depth -= (arg_count + 1U);
