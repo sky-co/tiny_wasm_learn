@@ -37,34 +37,6 @@ inline bool InstallWasmTrapSignalHandler(struct sigaction &previous_action) {
     return true;
 }
 
-inline uint64_t WasmCallHelper(uint64_t func_index, const uint64_t *stack_top, uint64_t arg_count) {
-    if (g_active_module == nullptr || func_index >= g_active_module->entries.size()) {
-        std::cout << "invalid call target index " << func_index << '\n';
-        std::abort();
-    }
-    const JitFunc &callee = g_active_module->entries[func_index];
-    if (callee.entry == nullptr) {
-        std::cout << "call target has no jit entry " << func_index << '\n';
-        std::abort();
-    }
-    if (arg_count != callee.params.size()) {
-        std::cout << "call arity mismatch target " << func_index << " expected " << callee.params.size() << " got " << arg_count << '\n';
-        std::abort();
-    }
-
-    const uint32_t slot_count = (callee.slot_count == 0U) ? 1U : callee.slot_count;
-    // slots: [arg0, arg1, ..., local0, local1, ...]
-    std::vector<uint64_t> slots(slot_count, 0U);
-    const uint8_t *const stack_bytes = reinterpret_cast<const uint8_t *>(stack_top); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    for (size_t i = 0; i < arg_count; ++i) {
-        const size_t reversed = static_cast<size_t>(arg_count - 1U - i);
-        const uint64_t *const arg_ptr =
-            reinterpret_cast<const uint64_t *>(stack_bytes + (reversed * Slot_Size)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-        slots[i] = *arg_ptr;
-    }
-    return callee.entry(slots.data());
-}
-
 inline uint64_t WasmGlobalGetHelper(uint64_t global_index) {
     if (g_active_module == nullptr || global_index >= g_active_module->globals.size()) {
         std::cout << "invalid global index " << global_index << '\n';
@@ -454,40 +426,6 @@ inline void EmitReturn(std::vector<uint8_t> &out, const CompiledFunctions &func,
     vb::Return(out); // ret
 }
 
-inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFunctions> &functions, const Instruction &instr, size_t &stack_depth) {
-    if (instr.index >= functions.size()) {
-        std::cout << "invalid call function index " << instr.index << '\n';
-        return false;
-    }
-
-    const CompiledFunctions &callee = functions[instr.index];
-    const size_t arg_count = callee.params.size();
-    const size_t result_count = callee.results.size();
-
-    vb::MovStackToRegister(out, 1U);
-    // Save x0 (locals base pointer) across helper call.
-    vb::SaveRegister(out, 0U);
-
-    vb::MovRegisterImm(out, 0U, instr.index);
-    vb::MovRegisterImm(out, 2U, arg_count);
-
-    CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmCallHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-
-    vb::MovRegister(out, 3U, 0U);
-
-    // Restore x0 (locals base pointer) after helper call.
-    vb::RestoreRegister(out, 0U);
-
-    EmitStackCleanup(out, arg_count);
-    stack_depth -= arg_count;
-    if (result_count != 0U) {
-        vb::MovRegister(out, 1U, 3U);
-        vb::PushStack(out);
-        ++stack_depth;
-    }
-    return true;
-}
-
 inline void EmitJITCall(std::vector<uint8_t> &out, const CompiledModule &module, size_t function_index) {
     const CompiledFunctions &callee = module.functions[function_index];
     const size_t arg_count = callee.params.size();
@@ -549,6 +487,23 @@ inline void EmitJITCall(std::vector<uint8_t> &out, const CompiledModule &module,
         vb::MovRegister(out, 1U, 3U);
         vb::PushStack(out);
     }
+}
+
+inline bool EmitCall(std::vector<uint8_t> &out, const CompiledModule &module, const Instruction &instr, size_t &stack_depth) {
+    if (instr.index >= module.functions.size() || instr.index >= module.entries.size()) {
+        std::cout << "invalid call function index " << instr.index << '\n';
+        return false;
+    }
+
+    const CompiledFunctions &callee = module.functions[instr.index];
+    if (stack_depth < callee.params.size() || callee.results.size() > 1U) {
+        std::cout << "invalid call operands or unsupported result count" << '\n';
+        return false;
+    }
+
+    EmitJITCall(out, module, instr.index);
+    stack_depth = stack_depth - callee.params.size() + callee.results.size();
+    return true;
 }
 
 inline bool EmitCallIndirect(std::vector<uint8_t> &out, const CompiledModule &module, const Instruction &instr, size_t &stack_depth) {
@@ -628,7 +583,7 @@ inline std::vector<uint8_t> CompileFunctionBody(size_t module_func_idx, const Co
             ++stack_depth;
             break;
         case vb::OPCode::CALL:
-            if (!EmitCall(out, module.functions, instr, stack_depth)) {
+            if (!EmitCall(out, module, instr, stack_depth)) {
                 return {};
             }
             break;

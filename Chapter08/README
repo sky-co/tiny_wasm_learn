@@ -28,6 +28,28 @@ ctest --test-dir build --output-on-failure -R chapter08_arm64_gtest
 ```
 
 ## Tips
+### Native direct calls
+
+The reference project's `Frontend::emitWasmCall` in `Tiny-WASM-Compiler/src/frontend/frontend.cpp`
+generates an address-table load and `BLR`, with LR saved/restored around the call.
+For internal Wasm functions, the table contains generated machine-code addresses, not C++ runtime helpers.
+Imported host functions are a separate case. Its `prepareCallParams` uses argument registers;
+this repository instead retains its existing `x0` pointer to contiguous 8-byte argument/local slots.
+
+`EmitCall` and `EmitCallIndirect` now share the compile-time emitter `EmitJITCall`.
+The generated code prepares a zero-initialized, 16-byte-aligned callee frame on the machine stack,
+copies arguments in declaration order, preserves the caller's locals pointer and LR, and executes `BLR`.
+After return it restores the frame, discards arguments, and pushes the result if present.
+Direct calls use a known function index; indirect calls first dispatch by table index and check signature compatibility.
+
+Neither call instruction invokes a C++ runtime call helper. Missing JIT entries and callee traps use
+the existing `BRK → SIGTRAP → siglongjmp` recovery path. The shared entry storage is allocated before
+function compilation and must not be resized afterward, so forward, recursive, and mutually recursive calls
+can load resolved entry addresses at runtime.
+
+Tests cover recursion, mixed i32/i64 arguments, live operands, local initialization, void calls,
+repeated/nested traps, and direct/indirect calls without an active-module helper context.
+
 ### le_u instruction
 In ARM64 (AArch64) assembly, le_u is not a native instruction, so you express an "unsigned less than or equal to" comparison using the ls (Lower or Same) condition code alongside instructions like cmp, b.ls, or cset.
 (Note: le_u is a standard numeric instruction in WebAssembly and intermediate representations like Cranelift/LLVM IR, which compilers lower to ARM64's ls condition).
