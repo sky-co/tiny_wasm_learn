@@ -91,6 +91,7 @@ struct GlobalType {
     WasmValueType val_type{};
     uint8_t mut = 0U;
     Instruction initial; // initial expression for the global variable
+    uint64_t value = 0U; // current value, initialized when building the module
 };
 
 struct Memory {
@@ -135,7 +136,7 @@ struct CompiledModule {
     std::vector<JitFunc> entries;                      // JIT compiled function entries
     std::unordered_map<std::string, uint32_t> exports; // <export name, function index>
     std::vector<uint32_t> elements;                    // <function index>
-    std::vector<uint64_t> globals;                     // global values
+    std::vector<GlobalType> globals;                   // global definitions and runtime values
     ExecutableBuffer code;                             // machine code buffer for JIT compiled functions
 };
 

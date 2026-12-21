@@ -15,7 +15,6 @@
 #include "json_helper.hpp"
 
 inline sigjmp_buf *g_wasm_trap_env = nullptr;
-inline CompiledModule *g_active_module = nullptr;
 
 inline void WasmTrapSignalHandler(int signal, siginfo_t *info, void *context) {
     if (signal != SIGTRAP || info == nullptr || info->si_code != TRAP_BRKPT || g_wasm_trap_env == nullptr) {
@@ -35,22 +34,6 @@ inline bool InstallWasmTrapSignalHandler(struct sigaction &previous_action) {
         return false;
     }
     return true;
-}
-
-inline uint64_t WasmGlobalGetHelper(uint64_t global_index) {
-    if (g_active_module == nullptr || global_index >= g_active_module->globals.size()) {
-        std::cout << "invalid global index " << global_index << '\n';
-        std::abort();
-    }
-    return g_active_module->globals[global_index];
-}
-
-inline void WasmGlobalSetHelper(uint64_t global_index, uint64_t value) {
-    if (g_active_module == nullptr || global_index >= g_active_module->globals.size()) {
-        std::cout << "invalid global index " << global_index << '\n';
-        std::abort();
-    }
-    g_active_module->globals[global_index] = value;
 }
 
 inline int ExpectedTrapCode(const Function &test) {
@@ -134,37 +117,42 @@ inline void EmitTrapInstruction(std::vector<uint8_t> &out, TrapCode code) {
     vb::Trap(out);
 }
 
-inline void CallHelperFun(std::vector<uint8_t> &out, uint64_t fun_addr) {
-    // Load the address of the helper function into x16
-    vb::MovRegisterImm(out, 16U, fun_addr);
-
-    // Save LR（x30） because blr overwrites x30 and this JIT function still needs it on final ret.
-    vb::SaveRegister(out, 30U);
-
-    // Enter helper function for given operation
-    vb::BlrRegister(out, 16U); // blr x16
-
-    // Restore LR（x30） after returning from the helper function
-    vb::RestoreRegister(out, 30U);
-}
-
 inline void EmitLocalGet(std::vector<uint8_t> &out, uint32_t index) {
     vb::LdrRegisterFromRegister(out, 1U, index);
     vb::PushStack(out);
 }
 
-inline void EmitGlobalGet(std::vector<uint8_t> &out, uint32_t index) {
-    // Save x0 (locals base pointer) across helper call.
-    vb::SaveRegister(out, 0U);
+inline bool ValidateGlobalIndex(const CompiledModule &module, uint32_t index) {
+    if (index >= module.globals.size()) {
+        std::cout << "invalid global index " << index << '\n';
+        return false;
+    }
+    const GlobalType &global = module.globals[index];
+    if ((global.val_type != WasmValueType::I32 && global.val_type != WasmValueType::I64) || global.mut > 1U) {
+        std::cout << "unsupported global type or mutability at index " << index << '\n';
+        return false;
+    }
+    return true;
+}
 
-    vb::MovRegisterImm(out, 0U, index);
-    CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmGlobalGetHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    vb::MovRegister(out, 1U, 0U);
-
-    // Restore x0 (locals base pointer) after helper call.
-    vb::RestoreRegister(out, 0U);
-
+inline bool EmitGlobalGet(std::vector<uint8_t> &out, const CompiledModule &module, uint32_t index, size_t &stack_depth) {
+    if (!ValidateGlobalIndex(module, index)) {
+        return false;
+    }
+    const GlobalType &global = module.globals[index];
+    const bool is64bit = global.val_type == WasmValueType::I64;
+    // If the global is immutable, load its value directly. Otherwise, load it from memory.
+    if (global.mut == 0U) {
+        const uint64_t value = (is64bit ? global.value : static_cast<uint32_t>(global.value));
+        vb::MovRegisterImm(out, 1U, value);
+    } else {
+        vb::MovRegisterImm(out, 16U,
+                           reinterpret_cast<uint64_t>(&global.value)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        vb::LdrRegisterFromBase(out, 1U, 16U, 0U, is64bit);
+    }
     vb::PushStack(out);
+    ++stack_depth;
+    return true;
 }
 
 inline void EmitLocalTee(std::vector<uint8_t> &out, uint32_t index) {
@@ -177,18 +165,23 @@ inline void EmitLocalSet(std::vector<uint8_t> &out, uint32_t index) {
     vb::IncreaseStack(out); // pop stack after setting local
 }
 
-inline void EmitGlobalSet(std::vector<uint8_t> &out, uint32_t index) {
-    vb::LdrRegisterFromStack(out, 1U, 0U);
-    vb::IncreaseStack(out); // pop stack after loading x1
-
-    // Save x0 (locals base pointer) across helper call.
-    vb::SaveRegister(out, 0U);
-
-    vb::MovRegisterImm(out, 0U, index);
-    CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmGlobalSetHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-
-    // Restore x0 (locals base pointer) after helper call.
-    vb::RestoreRegister(out, 0U);
+inline bool EmitGlobalSet(std::vector<uint8_t> &out, const CompiledModule &module, uint32_t index, size_t &stack_depth) {
+    if (!ValidateGlobalIndex(module, index)) {
+        return false;
+    }
+    const GlobalType &global = module.globals[index];
+    if (global.mut == 0U || stack_depth == 0U) {
+        std::cout << "immutable global or missing global.set operand at index " << index << '\n';
+        return false;
+    }
+    vb::LdrRegisterFromStack(out, 1U, 0U, global.val_type == WasmValueType::I64);
+    vb::MovRegisterImm(out, 16U,
+                       reinterpret_cast<uint64_t>(&global.value)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    // Store a normalized 64-bit slot; loading w1 above clears the high i32 bits.
+    vb::StrRegisterToBase(out, 1U, 16U, 0U);
+    vb::IncreaseStack(out);
+    --stack_depth;
+    return true;
 }
 
 inline void LoadStack(std::vector<uint8_t> &out) {
@@ -562,16 +555,18 @@ inline std::vector<uint8_t> CompileFunctionBody(size_t module_func_idx, const Co
             ++stack_depth;
             break;
         case vb::OPCode::GLOBAL_GET:
-            EmitGlobalGet(out, instr.index);
-            ++stack_depth;
+            if (!EmitGlobalGet(out, module, instr.index, stack_depth)) {
+                return {};
+            }
             break;
         case vb::OPCode::LOCAL_SET:
             EmitLocalSet(out, instr.index);
             --stack_depth;
             break;
         case vb::OPCode::GLOBAL_SET:
-            EmitGlobalSet(out, instr.index);
-            --stack_depth;
+            if (!EmitGlobalSet(out, module, instr.index, stack_depth)) {
+                return {};
+            }
             break;
         case vb::OPCode::LOCAL_TEE:
             EmitLocalTee(out, instr.index);
@@ -774,6 +769,24 @@ inline std::vector<uint8_t> CompileFunctionBody(size_t module_func_idx, const Co
 inline void BuildJITModule(const ByteReader &br, CompiledModule &module) {
     module.functions = br.GetCompiledFunctions();
     module.types = br.GetFunctionTypes();
+    // Native global accesses embed slot addresses, so initialize all storage before compilation.
+    module.globals = br.GetGlobals();
+    for (GlobalType &global : module.globals) {
+        uint64_t value = 0U;
+        if (global.val_type == WasmValueType::I32 && global.initial.opcode == vb::OPCode::I32_CONST) {
+            value = static_cast<uint32_t>(global.initial.immediate);
+        } else if (global.val_type == WasmValueType::I64 && global.initial.opcode == vb::OPCode::I64_CONST) {
+            value = static_cast<uint64_t>(global.initial.immediate);
+        } else {
+            std::cout << "unsupported global type or initializer opcode " << static_cast<unsigned>(global.initial.opcode) << '\n';
+            return;
+        }
+        if (global.mut > 1U) {
+            std::cout << "invalid global mutability " << static_cast<unsigned>(global.mut) << '\n';
+            return;
+        }
+        global.value = value;
+    }
     // Bind function name
     const std::vector<ExpFunc> &exp = br.GetExportedFunctions();
     for (const ExpFunc &item : exp) {
@@ -833,27 +846,6 @@ inline void BuildJITModule(const ByteReader &br, CompiledModule &module) {
         }
     }
 
-    // Bind new globals from the byte reader
-    module.globals.clear();
-    for (const GlobalType &global : br.GetGlobals()) {
-        uint64_t value = 0U;
-        if (global.initial.opcode == vb::OPCode::I32_CONST) {
-            value = static_cast<uint32_t>(global.initial.immediate);
-        } else if (global.initial.opcode == vb::OPCode::I64_CONST) {
-            value = static_cast<uint64_t>(global.initial.immediate);
-        } else if (global.initial.opcode == vb::OPCode::GLOBAL_GET || global.initial.opcode == vb::OPCode::GLOBAL_SET) {
-            if (global.initial.index >= module.globals.size()) {
-                std::cout << "invalid global initializer index " << global.initial.index << '\n';
-                return;
-            }
-            value = module.globals[global.initial.index];
-        } else {
-            std::cout << "unsupported global initializer opcode " << static_cast<unsigned>(global.initial.opcode) << '\n';
-            return;
-        }
-        module.globals.push_back(value);
-    }
-
     // Mark JIT memory as executable
     if (!module.code.ProtectExecutable()) {
         std::cout << "failed to mark JIT memory executable for " << module.file_name << '\n';
@@ -886,16 +878,14 @@ inline CompiledModule ParseWasm(const std::string &file_path) {
     return module;
 }
 
-// Initialize the trap environment with the given signal jump buffer and compiled module pointers.
-inline void InitializeTrapEnv(sigjmp_buf *env_ptr, CompiledModule *md_ptr) {
+// Initialize the trap environment with the given signal jump buffer.
+inline void InitializeTrapEnv(sigjmp_buf *env_ptr) {
     g_wasm_trap_env = env_ptr;
-    g_active_module = md_ptr;
 }
 
-// Clear the trap environment and active module pointers after handling the test case
+// Clear the trap environment after handling the test case.
 inline void ClearTrapEnv() {
     g_wasm_trap_env = nullptr;
-    g_active_module = nullptr;
 }
 
 inline bool RunAssert(const Module &module, CompiledModule &compiled) {
@@ -930,7 +920,7 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
 
         // Set up the trap environment for catching Wasm runtime traps
         sigjmp_buf env;
-        InitializeTrapEnv(&env, &compiled);
+        InitializeTrapEnv(&env);
 
         const int trap_code = sigsetjmp(env, 1); // NOLINT(cert-err52-cpp)
         // If sigsetjmp returns 0, we are executing normally; otherwise, a trap occurred

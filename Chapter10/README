@@ -1,14 +1,14 @@
 Compile
 
-## Convert the local.wast to wasm and json with wast2json
+## Convert global.wast to wasm and json with wast2json
 wast2json: https://github.com/WebAssembly/wabt/blob/main/docs/wast2json.md
 
 ```shell
-$ wast2json chapter10.wast -o chapter10.json
+$ wast2json global.wast -o global.json
 ```
 
 ```shell
-$ wasm-objdump -d -x chapter10.0.wasm
+$ wasm-objdump -d -x global.0.wasm
 ```
 
 ## Debug with aarch64-linux
@@ -23,12 +23,32 @@ vscode debug(F5)
 ### Build and test from the repository root
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-$ cmake --build build --target global
 ctest --test-dir build --output-on-failure -R chapter10_arm64_gtest
 ```
 
 ## Tips
 
+`GlobalType` is shared by the parser and `CompiledModule::globals`, holding the
+type, mutability, initialization expression (`initial`) and current runtime value
+(`value`) together. There is no separate compiled-global type or parallel values
+array. Before compiling function bodies, `BuildJITModule` copies the parsed globals
+and evaluates their initial values into normalized 64-bit `value` slots.
+`global.set` changes only `value`, not the initialization expression or metadata.
+The runtime storage is writable; the generated code remains read/execute-only.
 
+`global.get` embeds immutable values as immediates and loads mutable values directly
+from their slots. `global.set` rejects immutable globals and stores directly into
+mutable slots. i32 loads clear the upper 32 bits. Both emitters validate indices
+and maintain operand-stack depth without modifying the locals pointer (x0) or
+calling C++ helpers.
+
+Generated code embeds addresses of `GlobalType::value`, as calls embed
+entry-cell addresses. Do not resize or replace the globals or entries vectors
+after compilation. Moving the module preserves their backing storage and the
+JIT mapping.
+
+The ARM64 tests include the upstream Chapter10 cases, invalid accesses, adjacent
+i32/i64 globals, and module move/isolation.
+The existing Chapter10 CI step runs these tests.
 
 ## References
