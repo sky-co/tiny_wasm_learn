@@ -469,6 +469,10 @@ inline void AddStackImmediate(std::vector<uint8_t> &out, uint32_t bytes) {
     AppendWord(out, 0x910003FFU | (bytes << 10U));
 }
 
+inline void SubStackImmediate(std::vector<uint8_t> &out, uint32_t bytes) {
+    AppendWord(out, 0xD10003FFU | (bytes << 10U));
+}
+
 inline void DecreaseStack(std::vector<uint8_t> &out) {
     AppendWord(out, 0xD10043FFU); // sub sp, sp, #0x10 -> allocate 16 bytes on the stack(push stack)
 }
@@ -477,20 +481,28 @@ inline void IncreaseStack(std::vector<uint8_t> &out) {
     AppendWord(out, 0x910043FFU); // add sp, sp, #0x10 -> deallocate 16 bytes from the stack(pop stack)
 }
 
+inline void StrRegisterToBase(std::vector<uint8_t> &out, uint32_t reg, uint32_t base, uint32_t index, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0xF9000000U : 0xB9000000U) | reg | (base << 5U) | (index << 10U));
+}
+
+inline void LdrRegisterFromBase(std::vector<uint8_t> &out, uint32_t reg, uint32_t base, uint32_t index, bool is64bit = true) {
+    AppendWord(out, (is64bit ? 0xF9400000U : 0xB9400000U) | reg | (base << 5U) | (index << 10U));
+}
+
 inline void StrRegisterToStack(std::vector<uint8_t> &out, uint32_t reg) {
-    AppendWord(out, 0xF90003E0U | (reg << 0U)); // str reg, [sp]
+    StrRegisterToBase(out, reg, 31U, 0U);
 }
 
 inline void StrRegisterToRegister(std::vector<uint8_t> &out, uint32_t reg, uint32_t index, bool is64bit = true) {
-    AppendWord(out, (is64bit ? 0xF9000000U : 0xB9000000U) | reg | (index << 10U)); // str x/w reg, [x0, #scaled index]
+    StrRegisterToBase(out, reg, 0U, index, is64bit);
 }
 
 inline void LdrRegisterFromRegister(std::vector<uint8_t> &out, uint32_t reg, uint32_t index, bool is64bit = true) {
-    AppendWord(out, (is64bit ? 0xF9400000U : 0xB9400000U) | reg | (index << 10U)); // ldr x/w reg, [x0, #scaled index]
+    LdrRegisterFromBase(out, reg, 0U, index, is64bit);
 }
 
 inline void LdrRegisterFromStack(std::vector<uint8_t> &out, uint32_t reg, uint32_t index, bool is64bit = true) {
-    AppendWord(out, (is64bit ? 0xF94003E0U : 0xB94003E0U) | (reg << 0U) | (index << 10U)); // ldr x/w reg, [sp]
+    LdrRegisterFromBase(out, reg, 31U, index, is64bit);
 }
 
 inline void PushStack(std::vector<uint8_t> &out) {

@@ -48,10 +48,90 @@ call_indirect 不只看“是不是函数”，还会做运行时类型检查。
 | 6     | $t3      | $T   |
 
 callt(0) -> $t1 -> 1
-callt(3) -> $u1，类型是 $U，与 $T 不匹配 -> trap
+callt(3) -> $u1 -> 4；$T 和 $U 的参数/结果类型完全相同，属于等价签名。
 callu(4) -> $u2 -> 5
-callu(1) -> $t2，与 $U 不匹配 -> trap
+callu(1) -> $t2 -> 2；类型索引不同不代表签名不匹配。
 这就是它想验证的核心：间接调用的索引分派 + 类型安全。
 
+### Native indirect calls
+
+`EmitCallIndirect` now emits AArch64 instructions instead of calling a C++ runtime helper.
+For the currently supported static table 0, it compares the runtime i32 index against each element and branches
+to the selected target. An unmatched index emits `TableOutOfBounds`; an incompatible parameter/result
+signature emits `TypeMismatch`. Traps use the same `x0 = trap code; BRK` signal recovery path as division.
+
+The expected signature comes from the instruction's Type-section index, not a function index.
+Equivalent signatures with different type indices are accepted.
+This linear dispatch deliberately follows the existing immutable-table model; table mutation and growth
+are not implemented, and dispatch/code size grow with the number of elements.
+
+`EmitJITCall` is a compile-time emitter, not a runtime helper. Its generated code saves the caller's
+locals pointer (`x0`) and LR (`x30`), reserves a 16-byte-aligned stack frame, clears the callee's
+contiguous 8-byte local slots, copies arguments in declaration order, and calls the JIT entry via `BLR`.
+After return it restores the frame, LR, and caller locals, discards arguments, and preserves any result.
+Entry storage is allocated before compilation and must not be resized afterward because the generated
+code embeds addresses of entry cells; moving a compiled module preserves that vector's allocation.
+
+Assertions now reject missing or unexpected traps and check the exact trap code. Regressions cover
+unused/nonzero type indices, signature equivalence, mixed signatures, i64 arguments, local initialization,
+live operands, repeated/nested calls, void returns, empty tables, and division traps inside a callee.
+
+### 编译期生成代码与运行时执行
+
+“编译期进行判断、写入寄存器，运行时直接执行结果”的理解需要区分动态条件和静态条件。
+更准确的说法是：**编译期生成判断代码，并对已知的静态信息进行预计算；运行时执行这些机器码，决定本次调用是否触发 trap。**
+
+#### 1. 动态条件：编译期生成判断代码，运行时才判断
+
+例如 [EmitJITCall](../com/wasm_helper.hpp) 中 `valid_entry` 附近的代码生成逻辑，其对应的示意汇编如下。
+地址加载实际可能由多条 `MOVZ`/`MOVK` 指令组成。
+
+```asm
+mov  x16, #entry_cell_address
+ldr  x16, [x16]
+cmp  x16, #0
+b.ne entry_ok
+mov  x0, #Unreachable
+brk  #0
+entry_ok:
+    // 准备参数并调用目标函数
+```
+
+编译时，`MovRegisterImm`、`CompareZero`、`EmitTrapInstruction` 等函数只是把指令编码写入 `out`。
+**它们不会真的读取入口、比较寄存器、写入 CPU 寄存器或触发 trap。**
+运行时 CPU 执行这些指令，才读取实际入口、判断其是否为空，并决定是否跳过 trap。
+
+C++ 中的 `valid_entry` 保存的是**待回填分支指令在 `out` 中的位置**，不是“入口有效”的布尔结果。
+`PatchBranchNotEqual` 在编译期回填跳转偏移，使运行时的 `b.ne` 跳到 trap 指令之后。
+
+#### 2. 静态条件：确实可以在编译期判断
+
+[EmitCallIndirect](../com/wasm_helper.hpp) 使用当前不可变的静态表，目标函数及其签名在编译期已知。
+因此，编译器可以预先判断每个表项是否与要求的参数/结果签名匹配，为该表项生成调用代码或 trap 代码。
+
+但**本次调用选择哪个表项，仍由运行时的 i32 索引决定**。
+某个表项的分支包含 trap，不代表编译时就确定本次执行一定会 trap；
+只有运行时分派到该分支，才会执行其中的 trap 指令。
+
+#### 3. trap 恢复仍需要运行时 C++
+
+原先的异常路径：
+
+```text
+JIT → 调用 C++ helper → 检查失败 → siglongjmp
+```
+
+现在的异常路径：
+
+```text
+JIT 机器码检查/分派 → mov x0, trap_code → BRK
+→ SIGTRAP → C++ 信号处理函数 → siglongjmp
+```
+
+[WasmTrapSignalHandler](../com/wasm_helper.hpp) 从信号上下文中读取中断现场的 `x0`，
+取得 trap code，再通过 `siglongjmp` 返回宿主的 trap 捕获点，而不是继续执行 `BRK` 后面的指令。
+
+因此，当前方案是**将检查和调用逻辑移入生成的机器码，但仍由 C++ 信号处理函数负责 trap 后的恢复**，
+并不是完全取消运行时的 C++ 支持。
 
 ## References

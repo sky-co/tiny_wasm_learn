@@ -17,13 +17,6 @@
 inline sigjmp_buf *g_wasm_trap_env = nullptr;
 inline CompiledModule *g_active_module = nullptr;
 
-inline void RaiseTrap(TrapCode code) {
-    if (g_wasm_trap_env != nullptr) {
-        siglongjmp(*g_wasm_trap_env, static_cast<int>(code)); // NOLINT(cert-err52-cpp)
-    }
-    std::abort();
-}
-
 inline void WasmTrapSignalHandler(int signal, siginfo_t *info, void *context) {
     if (signal != SIGTRAP || info == nullptr || info->si_code != TRAP_BRKPT || g_wasm_trap_env == nullptr) {
         std::abort();
@@ -72,53 +65,6 @@ inline uint64_t WasmCallHelper(uint64_t func_index, const uint64_t *stack_top, u
     return callee.entry(slots.data());
 }
 
-inline uint64_t WasmCallIndirectHelper(uint64_t arg_count, uint64_t tbl_idx, const uint64_t *stack_top) {
-    if (g_active_module == nullptr) {
-        std::cout << "Null pointer for active module " << '\n';
-        std::abort();
-    }
-
-    if (tbl_idx >= g_active_module->elements.size()) {
-        RaiseTrap(TrapCode::TableOutOfBounds);
-    }
-
-    const uint64_t fun_index = g_active_module->elements[tbl_idx];
-    if (fun_index >= g_active_module->functions.size() || fun_index >= g_active_module->entries.size()) {
-        std::cout << "invalid table function index " << fun_index << '\n';
-        RaiseTrap(TrapCode::TableOutOfBounds);
-    }
-
-    const CompiledFunctions &target_func = g_active_module->functions[fun_index];
-    for (const CompiledFunctions &func : g_active_module->functions) {
-        // check the function type mismatch with function signature
-        if (target_func.params != func.params || target_func.results != func.results) {
-            RaiseTrap(TrapCode::TypeMismatch);
-        }
-        break;
-    }
-
-    const JitFunc &callee = g_active_module->entries[fun_index];
-    if (callee.entry == nullptr) {
-        std::cout << "call target has no jit entry " << fun_index << '\n';
-        std::abort();
-    }
-    if (arg_count != callee.params.size()) {
-        std::cout << "call arity mismatch target " << fun_index << " expected " << callee.params.size() << " got " << arg_count << '\n';
-        std::abort();
-    }
-
-    const uint32_t slot_count = (callee.slot_count == 0U) ? 1U : callee.slot_count;
-    std::vector<uint64_t> slots(slot_count, 0U);
-    const uint8_t *const stack_bytes = reinterpret_cast<const uint8_t *>(stack_top); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-    for (size_t i = 0; i < arg_count; ++i) {
-        const size_t reversed = static_cast<size_t>(arg_count - 1U - i);
-        const uint64_t *const arg_ptr =
-            reinterpret_cast<const uint64_t *>(stack_bytes + (reversed * Slot_Size)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-        slots[i] = *arg_ptr;
-    }
-    return callee.entry(slots.data());
-}
-
 inline uint64_t WasmGlobalGetHelper(uint64_t global_index) {
     if (g_active_module == nullptr || global_index >= g_active_module->globals.size()) {
         std::cout << "invalid global index " << global_index << '\n';
@@ -141,6 +87,15 @@ inline int ExpectedTrapCode(const Function &test) {
     }
     if (test.text == "integer overflow") {
         return static_cast<int>(TrapCode::IntegerOverflow);
+    }
+    if (test.text == "undefined element" || test.text == "uninitialized element") {
+        return static_cast<int>(TrapCode::TableOutOfBounds);
+    }
+    if (test.text == "indirect call type mismatch") {
+        return static_cast<int>(TrapCode::TypeMismatch);
+    }
+    if (test.text == "unreachable") {
+        return static_cast<int>(TrapCode::Unreachable);
     }
     return static_cast<int>(TrapCode::None);
 }
@@ -481,6 +436,14 @@ inline void EmitStackCleanup(std::vector<uint8_t> &out, size_t slots) {
     }
 }
 
+inline void EmitStackAllocation(std::vector<uint8_t> &out, size_t slots) {
+    while (slots != 0U) {
+        const size_t chunk = slots > Max_Chunk_Size ? Max_Chunk_Size : slots;
+        vb::SubStackImmediate(out, static_cast<uint32_t>(chunk * Slot_Size));
+        slots -= chunk;
+    }
+}
+
 inline void EmitReturn(std::vector<uint8_t> &out, const CompiledFunctions &func, size_t stack_depth) {
     // Empty -> no results
     // Non empty -> load result into x0 before ret(ldr x0, [sp])
@@ -525,40 +488,108 @@ inline bool EmitCall(std::vector<uint8_t> &out, const std::vector<CompiledFuncti
     return true;
 }
 
-inline bool EmitCallIndirect(std::vector<uint8_t> &out, const std::vector<CompiledFunctions> &functions, const Instruction &instr,
-                             size_t &stack_depth) {
-    if (instr.immediate < 0 || static_cast<uint64_t>(instr.immediate) >= functions.size()) {
-        std::cout << "invalid call function index " << instr.immediate << '\n';
+inline void EmitJITCall(std::vector<uint8_t> &out, const CompiledModule &module, size_t function_index) {
+    const CompiledFunctions &callee = module.functions[function_index];
+    const size_t arg_count = callee.params.size();
+    const size_t slot_count = arg_count + callee.decl_cnt;
+    const size_t initialized_slots = slot_count == 0U ? 1U : slot_count;
+    const size_t frame_slots = (initialized_slots + 1U) / 2U;
+
+    vb::MovRegisterImm(out, 16U,
+                       reinterpret_cast<uint64_t>(&module.entries[function_index].entry)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    vb::LdrRegisterFromBase(out, 16U, 16U, 0U);
+    vb::CompareZero(out, 16U);
+    const size_t valid_entry = EmitBranchNotEqual(out);
+    EmitTrapInstruction(out, TrapCode::Unreachable);
+    PatchBranchNotEqual(out, valid_entry, out.size());
+
+    vb::MovStackToRegister(out, 2U);
+    vb::SaveRegister(out, 0U);
+    vb::SaveRegister(out, 30U);
+    EmitStackAllocation(out, frame_slots);
+    vb::MovStackToRegister(out, 0U);
+
+    // Callee locals use contiguous 8-byte slots, unlike the 16-byte operand stack.
+    vb::MovRegister(out, 5U, 0U);
+    vb::MovRegisterImm(out, 4U, initialized_slots);
+    vb::MovRegisterImm(out, 3U, sizeof(uint64_t));
+    vb::MovRegisterImm(out, 7U, 1U);
+    const size_t zero_loop = out.size();
+    vb::StrRegisterToBase(out, 31U, 5U, 0U);
+    vb::AddRegister(out, 5U, 5U, 3U);
+    vb::SubRegister(out, 4U, 4U, 7U);
+    vb::CompareZero(out, 4U);
+    const size_t more_locals = EmitBranchNotEqual(out);
+    PatchBranchNotEqual(out, more_locals, zero_loop);
+
+    if (arg_count != 0U) {
+        vb::MovRegisterImm(out, 6U, (arg_count - 1U) * Slot_Size);
+        vb::AddRegister(out, 2U, 2U, 6U);
+        vb::MovRegister(out, 5U, 0U);
+        vb::MovRegisterImm(out, 4U, arg_count);
+        vb::MovRegisterImm(out, 6U, Slot_Size);
+        const size_t copy_loop = out.size();
+        vb::LdrRegisterFromBase(out, 1U, 2U, 0U);
+        vb::StrRegisterToBase(out, 1U, 5U, 0U);
+        vb::SubRegister(out, 2U, 2U, 6U);
+        vb::AddRegister(out, 5U, 5U, 3U);
+        vb::SubRegister(out, 4U, 4U, 7U);
+        vb::CompareZero(out, 4U);
+        const size_t more_args = EmitBranchNotEqual(out);
+        PatchBranchNotEqual(out, more_args, copy_loop);
+    }
+
+    vb::BlrRegister(out, 16U);
+    vb::MovRegister(out, 3U, 0U);
+    EmitStackCleanup(out, frame_slots);
+    vb::RestoreRegister(out, 30U);
+    vb::RestoreRegister(out, 0U);
+    EmitStackCleanup(out, arg_count);
+    if (!callee.results.empty()) {
+        vb::MovRegister(out, 1U, 3U);
+        vb::PushStack(out);
+    }
+}
+
+inline bool EmitCallIndirect(std::vector<uint8_t> &out, const CompiledModule &module, const Instruction &instr, size_t &stack_depth) {
+    if (instr.immediate != 0 || instr.index >= module.types.size()) {
+        std::cout << "unsupported call_indirect table or invalid type index " << instr.immediate << ", " << instr.index << '\n';
         return false;
     }
 
-    const CompiledFunctions &callee = functions[instr.immediate];
-    const size_t arg_count = callee.params.size();
-    const size_t result_count = callee.results.size();
-
-    vb::LdrRegisterFromStack(out, 1U, 0U); // ldr x1, [sp] -> load table index from stack top into x1
-    vb::IncreaseStack(out);                // pop table index from stack
-
-    vb::MovStackToRegister(out, 2U);
-
-    // Save x0 (locals base pointer) across helper call.
-    vb::SaveRegister(out, 0U);
-
-    vb::MovRegisterImm(out, 0U, arg_count);
-    CallHelperFun(out, reinterpret_cast<uint64_t>(&WasmCallIndirectHelper)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-
-    vb::MovRegister(out, 3U, 0U);
-
-    // Restore x0 (locals base pointer) after helper call.
-    vb::RestoreRegister(out, 0U);
-
-    EmitStackCleanup(out, arg_count);
-    stack_depth -= (arg_count + 1U);
-    if (result_count != 0U) {
-        vb::MovRegister(out, 1U, 3U);
-        vb::PushStack(out);
-        ++stack_depth;
+    const FuncType &signature = module.types[instr.index];
+    if (stack_depth < signature.params.size() + 1U || signature.results.size() > 1U) {
+        std::cout << "invalid call_indirect operands or unsupported result count" << '\n';
+        return false;
     }
+
+    vb::LdrRegisterFromStack(out, 1U, 0U, false);
+    vb::IncreaseStack(out);
+    std::vector<size_t> completed_calls;
+    for (size_t table_index = 0U; table_index < module.elements.size(); ++table_index) {
+        vb::MovRegisterImm(out, 3U, table_index);
+        vb::CompareRegisters(out, 1U, 3U);
+        const size_t next_element = EmitBranchNotEqual(out);
+        const uint32_t function_index = module.elements[table_index];
+        if (function_index >= module.functions.size() || function_index >= module.entries.size()) {
+            EmitTrapInstruction(out, TrapCode::TableOutOfBounds);
+        } else {
+            const CompiledFunctions &callee = module.functions[function_index];
+            if (callee.params != signature.params || callee.results != signature.results) {
+                EmitTrapInstruction(out, TrapCode::TypeMismatch);
+            } else {
+                EmitJITCall(out, module, function_index);
+                completed_calls.push_back(out.size());
+                vb::Branch(out);
+            }
+        }
+        PatchBranchNotEqual(out, next_element, out.size());
+    }
+    EmitTrapInstruction(out, TrapCode::TableOutOfBounds);
+    for (const size_t branch_pos : completed_calls) {
+        PatchB(out, branch_pos, out.size());
+    }
+    stack_depth = stack_depth - signature.params.size() - 1U + signature.results.size();
     return true;
 }
 
@@ -602,7 +633,7 @@ inline std::vector<uint8_t> CompileFunctionBody(size_t module_func_idx, const Co
             }
             break;
         case vb::OPCode::CALL_INDIRECT:
-            if (!EmitCallIndirect(out, module.functions, instr, stack_depth)) {
+            if (!EmitCallIndirect(out, module, instr, stack_depth)) {
                 return {};
             }
             break;
@@ -787,6 +818,7 @@ inline std::vector<uint8_t> CompileFunctionBody(size_t module_func_idx, const Co
 
 inline void BuildJITModule(const ByteReader &br, CompiledModule &module) {
     module.functions = br.GetCompiledFunctions();
+    module.types = br.GetFunctionTypes();
     // Bind function name
     const std::vector<ExpFunc> &exp = br.GetExportedFunctions();
     for (const ExpFunc &item : exp) {
@@ -808,6 +840,9 @@ inline void BuildJITModule(const ByteReader &br, CompiledModule &module) {
 
     // Compile each Code-section body, then place that machine code at the JIT
     // entry selected by the same func_index the Export section stored.
+    // Native calls embed entry-cell addresses, so this storage must not move during compilation.
+    module.entries.clear();
+    module.entries.resize(module.functions.size());
     std::vector<std::vector<uint8_t>> machine(module.functions.size());
     size_t bytes = Slot_Size;
     for (size_t i = 0; i < module.functions.size(); ++i) {
@@ -821,7 +856,6 @@ inline void BuildJITModule(const ByteReader &br, CompiledModule &module) {
     }
 
     // Emit machine code for each compiled function and store the entry points in the module entries
-    module.entries.resize(machine.size());
     for (size_t i = 0; i < machine.size(); ++i) {
         if (machine[i].empty()) {
             std::cout << "failed to compile function " << i << '\n';
@@ -947,6 +981,12 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
         // If sigsetjmp returns 0, we are executing normally; otherwise, a trap occurred
         if (trap_code == 0) {
             const uint64_t result = jit.entry(slots.data());
+            if (test.type == "assert_trap") {
+                std::cout << "FAIL: " << test.act.field << " expected trap " << test.text << '\n';
+                res = false;
+                ClearTrapEnv();
+                continue;
+            }
             if (test.exp.args.size() == 0) {
                 std::cout << "PASS: " << test.act.field << '\n';
                 ClearTrapEnv();
@@ -964,7 +1004,7 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
         } else {
             // Handle the case where a Wasm trap occurred
             const int expected_code = ExpectedTrapCode(test);
-            if (expected_code != static_cast<int>(TrapCode::None) && trap_code != expected_code) {
+            if (test.type != "assert_trap" || expected_code == static_cast<int>(TrapCode::None) || trap_code != expected_code) {
                 std::cout << "FAIL: " << test.act.field << " trap code " << trap_code << " expected " << expected_code << " (" << test.text << ")\n";
                 res = false;
             } else {

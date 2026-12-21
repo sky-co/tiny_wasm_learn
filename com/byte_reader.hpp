@@ -72,6 +72,10 @@ class ByteReader {
         return functions_;
     }
 
+    const std::vector<FuncType> &GetFunctionTypes() const {
+        return types_;
+    }
+
     const std::vector<ExpFunc> &GetExportedFunctions() const {
         return exports_;
     }

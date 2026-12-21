@@ -130,6 +130,7 @@ struct JitFunc {
 
 struct CompiledModule {
     std::string file_name;                             // source file name
+    std::vector<FuncType> types;                       // signatures from the Type section
     std::vector<CompiledFunctions> functions;          // compiled functions
     std::vector<JitFunc> entries;                      // JIT compiled function entries
     std::unordered_map<std::string, uint32_t> exports; // <export name, function index>
