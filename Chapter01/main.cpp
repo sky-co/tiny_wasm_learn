@@ -9,7 +9,7 @@
 int main() {
     std::cout << "Start to parse wasm code..." << '\n';
 
-    const char *const file_path = "./add.wasm";
+    const char *const file_path = "add.wasm";
     std::ifstream file(file_path, std::ios::binary);
     if (!file.is_open()) {
         std::cerr << "failed to open " << file_path << '\n';

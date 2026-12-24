@@ -39,7 +39,7 @@ TEST(WasmCompilerLearnTest, ParseUnsignedInteger) {
 
 TEST(WasmCompilerLearnTest, RunWasmAsserts) {
     const char *const json_env = std::getenv("WASM_TEST_JSON");
-    const char *const json_path = json_env != nullptr ? json_env : "./test.json";
+    const char *const json_path = json_env != nullptr ? json_env : "test.json";
 
     bool expect_module_count_set = false;
     const uint32_t expect_module_count = ReadEnvU32("WASM_EXPECT_MODULES", 0U, &expect_module_count_set);

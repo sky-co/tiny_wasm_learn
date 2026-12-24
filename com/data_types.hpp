@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -10,6 +12,7 @@
 
 constexpr size_t Max_Chunk_Size = 255U;
 constexpr size_t Slot_Size = 16U;
+constexpr uint64_t Wasm_Page_Size = 65536U;
 
 struct Argument {
     std::string type;
@@ -66,19 +69,14 @@ struct Table {
 };
 
 struct SegmentHeader {
-    uint32_t flags = 0;
-    uint32_t type = 0;
-    uint32_t init = 0;
+    uint8_t flags = 0;
+    uint8_t type = 0;
+    uint8_t init = 0;
 };
 
 struct ElementSegment {
     SegmentHeader header;
     std::vector<uint32_t> functions_idx;
-};
-
-struct SegmentData {
-    SegmentHeader header;
-    std::vector<uint8_t> data;
 };
 
 struct Instruction {
@@ -94,9 +92,29 @@ struct GlobalType {
     uint64_t value = 0U; // current value, initialized when building the module
 };
 
-struct Memory {
+struct DataSegment {
+    SegmentHeader header;
+    std::vector<uint8_t> data;
+};
+
+// struct Memory {
+//     uint8_t flags = 0;
+//     uint8_t initial = 0;
+// };
+
+struct LinearMemory {
     uint8_t flags = 0;
     uint8_t initial = 0;
+    std::optional<uint32_t> max_pages = std::nullopt;
+    std::vector<uint8_t> bytes;
+    // JIT accesses these stable cells instead of embedding a reallocatable buffer address.
+    uint8_t *base = nullptr;
+    uint64_t byte_size = 0;
+
+    void RefreshBounds() {
+        base = bytes.data();
+        byte_size = bytes.size();
+    }
 };
 
 struct CompiledFunctions {
@@ -138,6 +156,7 @@ struct CompiledModule {
     std::vector<uint32_t> elements;                    // <function index>
     std::vector<GlobalType> globals;                   // global definitions and runtime values
     ExecutableBuffer code;                             // machine code buffer for JIT compiled functions
+    std::unique_ptr<LinearMemory> memory;              // linear memory instance, nullptr if not present
 };
 
 enum class SectionID : uint16_t {
@@ -170,4 +189,12 @@ enum class CondCode : uint16_t {
     GT = 0x1101,
 };
 
-enum class TrapCode : int { None = 0, IntegerDivideByZero = 1, IntegerOverflow = 2, TableOutOfBounds = 3, TypeMismatch = 4, Unreachable = 5 };
+enum class TrapCode : int {
+    None = 0,
+    IntegerDivideByZero = 1,
+    IntegerOverflow = 2,
+    TableOutOfBounds = 3,
+    TypeMismatch = 4,
+    MemoryOutOfBounds = 5,
+    Unreachable = 6
+};

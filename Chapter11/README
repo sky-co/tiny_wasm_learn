@@ -1,34 +1,80 @@
 Compile
 
-## Convert the local.wast to wasm and json with wast2json
+## Convert the grow.wast to wasm and json with wast2json
 wast2json: https://github.com/WebAssembly/wabt/blob/main/docs/wast2json.md
 
 ```shell
-$ wast2json chapter11.wast -o chapter11.json
+$ wast2json grow.wast -o grow.json
 ```
 
 ```shell
-$ wasm-objdump -d -x chapter11.0.wasm
+$ wasm-objdump -d -x grow.0.wasm
 ```
 
 ## Debug with aarch64-linux
 ```shell
-$ aarch64-linux-gnu-g++ -std=c++17 -Wall -Wextra -O0 -g chapter11_main.cpp -o global
-$ qemu-aarch64 -L /usr/aarch64-linux-gnu ./global
+$ aarch64-linux-gnu-g++ -std=c++17 -Wall -Wextra -O0 -g chapter11_main.cpp -o grow
+$ qemu-aarch64 -L /usr/aarch64-linux-gnu ./grow
 
-$ qemu-aarch64 -g 2345 -L /usr/aarch64-linux-gnu ./global
+$ qemu-aarch64 -g 2345 -L /usr/aarch64-linux-gnu ./grow
 vscode debug(F5)
 ```
 
 ### Build and test from the repository root
 ```shell
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-$ cmake --build build --target global
-ctest --test-dir build --output-on-failure -R chapter11_arm64_gtest
+BUILD_DIR="$PWD/build/chapter11-grow-arm64-test" ./run_arm64_test.sh Chapter11 grow.wast
 ```
+
+The script converts the WAST and runs both the AArch64 CLI and GoogleTest
+under QEMU. Running `./run_arm64_test.sh Chapter11` runs the default `data`,
+`grow`, `load`, and `store` suites; pass one or more WAST filenames to select
+specific suites. Chapter11 is also included in the script's `all` mode and
+CTest. The script prints a PASS/FAIL summary for each suite and a total.
+Use separate build directories for parallel runs.
+
+The Chapter11 CLI accepts one JSON path through `WASM_TEST_JSON`. If that
+environment variable is unset, it runs the four default JSON suites in order.
 
 ## Tips
 
+`BuildJITModule` initializes linear memory through `InitializeLinearMemory`.
+The buffer retains its full page-sized length, starts zeroed, and receives
+active data segments at their declared `i32.const` offsets in declaration order.
+Overlapping segments overwrite earlier bytes. Out-of-bounds data initialization
+throws an explicit error before JIT compilation. The data parser still only
+handles the original active segment encoding with single-byte offsets;
+general offset expressions and segment flags need further validation.
+Memory limits are decoded as u32 LEB128 and checked against the Wasm32 page limit.
 
+The JIT supports `i32.load`, `i32.load8_s/u`, `i32.store`, `i32.store8/16`,
+`memory.size`, and `memory.grow`. Accesses check the unsigned address plus
+offset and access width before touching memory. Alignment is a hint;
+unaligned in-bounds accesses are accepted. Store consumes address and value
+and writes only the requested low bytes.
+
+`memory.grow` returns the old page count, or the i32 `-1` bit pattern on
+limit/allocation failure without changing the memory. New bytes are zeroed.
+Stable base/length cells are refreshed after growth and read on every JIT
+access, so a moved module or reallocated buffer does not leave stale addresses
+in generated code. The helper call preserves the locals pointer and return
+address with a 16-byte-aligned stack.
+
+`grow.wast` retains the original five modules and 78 assertions, plus a
+20-assertion regression module for distinct store operands, narrow and
+unaligned accesses, offset overflow, growth followed by local/memory access,
+and failed-growth state preservation.
 
 ## References
+- https://wasmbyexample.dev/home.en-us.html
+- https://docs.wasmtime.dev/examples-memory.html
+- https://www.webassembly-wasm.com/js-wasm-interop-memory-management/linear-memory-management-and-allocators/
+- https://www.webassembly-wasm.com/webassembly-core-concepts-browser-runtime/stack-vs-heap-execution-model/
+- https://www.systemshardening.com/articles/wasm/wasm-linear-memory-safety/
+- https://github.com/wasm-micro-runtime/wamr.dev/blob/main/content/en/blog/wamr_memory_model/index.md
+- https://wasm-micro-runtime.github.io/wamr.dev/blog/the-wamr-memory-model/
+- VS Code extension: ext install JetBrains.hexana-wasm
+  VS Code 扩展：Hexana。它的 “Wasm” debugger view 可以显示暂停函数的 WAT 指令和操作数栈，每个栈槽会显示 slot、类型和值；调试支持目前标为 experimental。具体说明见 Hexana 的 Wasm debugger view 文档。
+  但要区分两种情况：
+  用 Hexana 通过支持的运行时调试 .wasm 文件：可以查看 Wasm 操作数栈；文档列出的调试后端包括 Wasmtime 44+、WAMR、Node.js 和浏览器。
+  调试本项目自己的 AArch64 JIT：Hexana 不会自动理解 CompileFunctionBody 生成代码里的逻辑栈。它调试的是其支持的运行时，而不是本项目自定义的 JIT 执行器。此时可用 StackScope 查看暂停时的原生寄存器/内存（例如 $sp 附近的栈槽），但显示的是原始宿主机状态，不会自动解码为 Wasm 类型和值。
+  所以：若目标是看 Wasm 指令级操作数栈，先试 Hexana + 支持的 Wasm runtime；若目标是追踪本项目 JIT 内部的栈变化，目前没有可直接套用的插件，需要为自定义 JIT 增加栈映射或调试视图。

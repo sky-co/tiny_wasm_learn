@@ -2,6 +2,7 @@
 
 #include <iomanip>
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 
 #include "data_types.hpp"
@@ -92,6 +93,14 @@ class ByteReader {
         return globals_;
     }
 
+    const std::vector<LinearMemory> &GetLinearMemories() const {
+        return memories_;
+    }
+
+    const std::vector<DataSegment> &GetDataSegments() const {
+        return segment_data_;
+    }
+
   private:
     uint8_t ReadU8() {
         if (pos_ >= bytes_.size()) {
@@ -163,9 +172,12 @@ class ByteReader {
         std::cout << "Memory nums: " << memory_nums << '\n';
         for (uint32_t i = 0; i < memory_nums; ++i) {
             // Parse memory limits
-            Memory mem;
-            mem.flags = ReadU32Leb128();
-            mem.initial = ReadU32Leb128();
+            LinearMemory mem;
+            mem.flags = ReadU8();
+            mem.initial = ReadU8();
+            if ((static_cast<uint32_t>(mem.flags) & 0x1U) != 0U) {
+                mem.max_pages = ReadU8();
+            }
             memories_.push_back(mem);
             std::cout << "  memory " << i << " initial " << mem.initial << '\n';
         }
@@ -347,8 +359,26 @@ class ByteReader {
                     std::cout << " I32.Eq opcode " << static_cast<unsigned>(opcode);
                 } else if (opcode == vb::OPCode::I64_GT_U) {
                     std::cout << " I64.Gt_U opcode " << static_cast<unsigned>(opcode);
-                } else if (opcode == vb::OPCode::I32_LOAD8_U) {
-                    std::cout << " I32.Load8_U opcode " << static_cast<unsigned>(opcode);
+                } else if (opcode == vb::OPCode::I32_NE || opcode == vb::OPCode::I32_GE_U || opcode == vb::OPCode::I32_LE_S ||
+                           opcode == vb::OPCode::I32_CLZ) {
+                    std::cout << " I32 opcode " << static_cast<unsigned>(opcode);
+                } else if (opcode == vb::OPCode::MEMORY_SIZE || opcode == vb::OPCode::MEMORY_GROW) {
+                    instr.index = ReadU32Leb128(); // memidx for memory instructions
+                    if (instr.index != 0U) {
+                        throw std::runtime_error("unsupported memory index");
+                    }
+                    std::cout << " Memory opcode " << static_cast<unsigned>(opcode);
+                } else if (opcode == vb::OPCode::I32_LOAD || opcode == vb::OPCode::I32_LOAD8_S || opcode == vb::OPCode::I32_LOAD8_U ||
+                           opcode == vb::OPCode::I32_STORE || opcode == vb::OPCode::I32_STORE8 || opcode == vb::OPCode::I32_STORE16) {
+                    const uint32_t alignment = ReadU32Leb128();
+                    const uint32_t natural_alignment = (opcode == vb::OPCode::I32_LOAD || opcode == vb::OPCode::I32_STORE) ? 2U
+                                                       : (opcode == vb::OPCode::I32_STORE16)                               ? 1U
+                                                                                                                           : 0U;
+                    if (alignment > natural_alignment) {
+                        throw std::runtime_error("invalid memory access alignment");
+                    }
+                    instr.immediate = ReadU32Leb128();
+                    std::cout << " Memory access opcode " << static_cast<unsigned>(opcode);
                 } else if (opcode == vb::OPCode::LOOP) {
                     const int8_t loop_type = static_cast<int8_t>(ReadU8());
                     std::cout << " Loop opcode " << static_cast<unsigned>(opcode);
@@ -420,9 +450,9 @@ class ByteReader {
         std::cout << "Element segments nums: " << segments_nums << '\n';
         for (uint32_t i = 0; i < segments_nums; ++i) {
             ElementSegment seg;
-            seg.header.flags = ReadU32Leb128();
-            seg.header.type = ReadU32Leb128();
-            seg.header.init = ReadU32Leb128();
+            seg.header.flags = ReadU8();
+            seg.header.type = ReadU8();
+            seg.header.init = ReadU8();
             std::ignore = ReadU32Leb128(); // end
 
             const uint32_t elems_num = ReadU32Leb128();
@@ -441,10 +471,10 @@ class ByteReader {
         const uint32_t data_segments_nums = ReadU32Leb128();
         std::cout << "Data segments nums: " << data_segments_nums << '\n';
         for (uint32_t i = 0; i < data_segments_nums; ++i) {
-            SegmentData seg_data;
-            seg_data.header.flags = ReadU32Leb128();
-            seg_data.header.type = ReadU32Leb128();
-            seg_data.header.init = ReadU32Leb128();
+            DataSegment seg_data;
+            seg_data.header.flags = ReadU8();
+            seg_data.header.type = ReadU8();
+            seg_data.header.init = ReadU8();
             std::ignore = ReadU32Leb128(); // end
             const uint32_t data_size = ReadU32Leb128();
             seg_data.data.assign(data_size, 0);
@@ -475,6 +505,6 @@ class ByteReader {
     std::vector<Table> tables_;
     std::vector<ElementSegment> element_segments_;
     std::vector<GlobalType> globals_;
-    std::vector<Memory> memories_;
-    std::vector<SegmentData> segment_data_;
+    std::vector<LinearMemory> memories_;
+    std::vector<DataSegment> segment_data_;
 };

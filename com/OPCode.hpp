@@ -365,20 +365,20 @@ inline void AppendWord(std::vector<uint8_t> &out, uint32_t word) {
 }
 
 enum class Arm64Condition : uint32_t {
-    EQ = 0U,
-    NE = 1U,
-    CS = 2U,
-    CC = 3U,
-    MI = 4U,
-    PL = 5U,
-    VS = 6U,
-    VC = 7U,
-    HI = 8U,
-    LS = 9U,
-    GE = 10U,
-    LT = 11U,
-    GT = 12U,
-    LE = 13U,
+    EQ = 0U,  // Equal
+    NE = 1U,  // Not Equal
+    CS = 2U,  // Carry Set (unsigned higher or same)
+    CC = 3U,  // Carry Clear (unsigned lower)
+    MI = 4U,  // Minus (negative)
+    PL = 5U,  // Plus (positive or zero)
+    VS = 6U,  // Overflow
+    VC = 7U,  // No Overflow
+    HI = 8U,  // Unsigned higher
+    LS = 9U,  // Unsigned lower or same
+    GE = 10U, // Signed greater than or equal
+    LT = 11U, // Signed less than
+    GT = 12U, // Signed greater than
+    LE = 13U, // Signed less than or equal
 };
 
 inline void MovRegister(std::vector<uint8_t> &out, uint32_t dest, uint32_t src, bool is64bit = true) {
@@ -389,6 +389,7 @@ inline void MovStackToRegister(std::vector<uint8_t> &out, uint32_t dest) {
     AppendWord(out, 0x910003E0U | dest); // add dest, sp, #0; register 31 here means SP, not XZR.
 }
 
+// Move an immediate value into a register (x or w depending on context)
 inline void MovRegisterImm(std::vector<uint8_t> &out, uint32_t reg, uint64_t imm) {
     bool first = true;
     for (uint32_t hw = 0U; hw < 4U; ++hw) {
@@ -487,6 +488,22 @@ inline void StrRegisterToBase(std::vector<uint8_t> &out, uint32_t reg, uint32_t 
 
 inline void LdrRegisterFromBase(std::vector<uint8_t> &out, uint32_t reg, uint32_t base, uint32_t index, bool is64bit = true) {
     AppendWord(out, (is64bit ? 0xF9400000U : 0xB9400000U) | reg | (base << 5U) | (index << 10U));
+}
+
+inline void LdrByteUnsignedFromBase(std::vector<uint8_t> &out, uint32_t reg, uint32_t base) {
+    AppendWord(out, 0x39400000U | (base << 5U) | reg);
+}
+
+inline void LdrByteSignedFromBase(std::vector<uint8_t> &out, uint32_t reg, uint32_t base) {
+    AppendWord(out, 0x39C00000U | (base << 5U) | reg); // ldrsb w<reg>, [x<base>]
+}
+
+inline void StrByteToBase(std::vector<uint8_t> &out, uint32_t reg, uint32_t base) {
+    AppendWord(out, 0x39000000U | (base << 5U) | reg);
+}
+
+inline void StrHalfwordToBase(std::vector<uint8_t> &out, uint32_t reg, uint32_t base) {
+    AppendWord(out, 0x79000000U | (base << 5U) | reg);
 }
 
 inline void StrRegisterToStack(std::vector<uint8_t> &out, uint32_t reg) {

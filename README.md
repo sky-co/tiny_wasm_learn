@@ -12,9 +12,13 @@ Run the shared [test script](run_arm64_test.sh) from the repository root:
 ```shell
 ./run_arm64_test.sh Chapter02 local.wast
 ./run_arm64_test.sh Chapter03 arithmetic.wast
+./run_arm64_test.sh Chapter11
+./run_arm64_test.sh Chapter11 grow.wast store.wast
 ```
 
-Arguments are `ChapterNN input.wast`. The WAST path is relative to the chapter directory. The script generates `test.json`, `chapterNN_main`, and `wasm_chapterNN_test`. Each chapter provides `chapterNN_main.cpp` and `wasm_chapterNN_test.cpp`; both programs read the generated JSON path from `WASM_TEST_JSON`. When run manually without that variable, existing chapter-specific JSON defaults are preserved.
+Arguments are `ChapterNN [input.wast ...]`. Without explicit WAST files, the script runs that chapter's default test set; `all` runs each chapter's default set. Chapter11 defaults to `data.wast`, `grow.wast`, `load.wast`, and `store.wast`. The WAST paths are relative to the chapter directory. The script generates a separate JSON file for each suite plus the chapter CLI and shared GoogleTest binary, then runs both programs against each generated JSON using `WASM_TEST_JSON`. At the end it prints a per-suite PASS/FAIL summary; `all` also prints the overall chapter summary.
+
+When run manually without `WASM_TEST_JSON`, Chapter11's CLI runs its four default JSON suites (`data.json`, `grow.json`, `load.json`, and `store.json`). Other chapters retain their chapter-specific defaults.
 
 Generated fixtures and binaries stay under `build/chapterNN-arm64-test`. Supported environment overrides are `BUILD_DIR`, `GTEST_SOURCE_DIR`, `AARCH64_CXX`, `QEMU_AARCH64`, and `AARCH64_SYSROOT`. Without an override, GoogleTest sources are searched for in `../googletest` and then `/usr/src/googletest`.
 

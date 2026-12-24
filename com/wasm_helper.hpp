@@ -1,9 +1,12 @@
+#include <algorithm>
 #include <csetjmp>
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <ucontext.h>
@@ -36,23 +39,26 @@ inline bool InstallWasmTrapSignalHandler(struct sigaction &previous_action) {
     return true;
 }
 
-inline int ExpectedTrapCode(const Function &test) {
+inline TrapCode ExpectedTrapCode(const Function &test) {
     if (test.text == "integer divide by zero") {
-        return static_cast<int>(TrapCode::IntegerDivideByZero);
+        return TrapCode::IntegerDivideByZero;
     }
     if (test.text == "integer overflow") {
-        return static_cast<int>(TrapCode::IntegerOverflow);
+        return TrapCode::IntegerOverflow;
     }
     if (test.text == "undefined element" || test.text == "uninitialized element") {
-        return static_cast<int>(TrapCode::TableOutOfBounds);
+        return TrapCode::TableOutOfBounds;
     }
     if (test.text == "indirect call type mismatch") {
-        return static_cast<int>(TrapCode::TypeMismatch);
+        return TrapCode::TypeMismatch;
     }
     if (test.text == "unreachable") {
-        return static_cast<int>(TrapCode::Unreachable);
+        return TrapCode::Unreachable;
     }
-    return static_cast<int>(TrapCode::None);
+    if (test.text == "out of bounds memory access") {
+        return TrapCode::MemoryOutOfBounds;
+    }
+    return TrapCode::None;
 }
 
 inline void PrintCommands(const Commands &cmd) {
@@ -190,6 +196,146 @@ inline void LoadStack(std::vector<uint8_t> &out) {
     vb::LdrRegisterFromStack(out, 1U, 0U);
 }
 
+inline void EmitMemoryAddress(std::vector<uint8_t> &out, const LinearMemory &memory, const Instruction &instr, uint32_t address_slot,
+                              uint32_t access_width) {
+    vb::LdrRegisterFromStack(out, 1U, address_slot * (Slot_Size / sizeof(uint32_t)), false);
+    vb::MovRegisterImm(out, 2U, instr.immediate);
+    vb::AddRegister(out, 1U, 1U, 2U);
+    vb::MovRegisterImm(out, 2U, access_width);
+    vb::AddRegister(out, 4U, 1U, 2U);
+    vb::MovRegisterImm(out, 16U,
+                       reinterpret_cast<uint64_t>(&memory.byte_size)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    vb::LdrRegisterFromBase(out, 2U, 16U, 0U);
+    vb::CompareRegisters(out, 4U, 2U);
+    vb::CsetRegister(out, 3U, vb::Arm64Condition::LS, false);
+    vb::CompareZero(out, 3U, false);
+    const size_t in_bounds = EmitBranchNotEqual(out);
+    EmitTrapInstruction(out, TrapCode::MemoryOutOfBounds);
+    PatchBranchNotEqual(out, in_bounds, out.size());
+
+    vb::MovRegisterImm(out, 16U,
+                       reinterpret_cast<uint64_t>(&memory.base)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+    vb::LdrRegisterFromBase(out, 16U, 16U, 0U);
+    vb::AddRegister(out, 1U, 1U, 16U);
+}
+
+inline bool EmitLoad(std::vector<uint8_t> &out, const CompiledModule &module, const Instruction &instr) {
+    if (module.memory == nullptr) {
+        std::cout << "linear memory not initialized\n";
+        return false;
+    }
+
+    const uint32_t access_width = instr.opcode == vb::OPCode::I32_LOAD ? 4U : 1U;
+    EmitMemoryAddress(out, *module.memory, instr, 0U, access_width);
+    if (instr.opcode == vb::OPCode::I32_LOAD) {
+        vb::LdrRegisterFromBase(out, 1U, 1U, 0U, false);
+    } else if (instr.opcode == vb::OPCode::I32_LOAD8_S) {
+        vb::LdrByteSignedFromBase(out, 1U, 1U);
+    } else {
+        vb::LdrByteUnsignedFromBase(out, 1U, 1U);
+    }
+    vb::StrRegisterToStack(out, 1U);
+    return true;
+}
+
+inline bool EmitStore(std::vector<uint8_t> &out, const std::unique_ptr<LinearMemory> &memory, const Instruction &instr) {
+    if (memory == nullptr) {
+        std::cout << "linear memory not initialized\n";
+        return false;
+    }
+
+    uint32_t access_width = 0U;
+    switch (instr.opcode) {
+    case vb::OPCode::I32_STORE:
+        access_width = 4U;
+        break;
+    case vb::OPCode::I32_STORE8:
+        access_width = 1U;
+        break;
+    case vb::OPCode::I32_STORE16:
+        access_width = 2U;
+        break;
+    default:
+        std::cout << "unsupported store opcode " << static_cast<unsigned>(instr.opcode) << '\n';
+        return false;
+    }
+
+    EmitMemoryAddress(out, *memory, instr, 1U, access_width);
+    vb::LdrRegisterFromStack(out, 2U, 0U, false);
+    if (instr.opcode == vb::OPCode::I32_STORE) {
+        vb::StrRegisterToBase(out, 2U, 1U, 0U, false);
+    } else if (instr.opcode == vb::OPCode::I32_STORE16) {
+        vb::StrHalfwordToBase(out, 2U, 1U);
+    } else {
+        vb::StrByteToBase(out, 2U, 1U);
+    }
+    vb::IncreaseStack(out);
+    vb::IncreaseStack(out);
+    return true;
+}
+
+inline uint32_t GrowLinearMemory(LinearMemory *memory, uint32_t grow_pages) {
+    const uint32_t old_pages = static_cast<uint32_t>(memory->byte_size / Wasm_Page_Size);
+    const uint32_t max_pages = memory->max_pages.value_or(Wasm_Page_Size);
+    if (grow_pages > (max_pages - old_pages)) {
+        return UINT32_MAX;
+    }
+    if (grow_pages == 0U) {
+        return old_pages;
+    }
+    const uint64_t new_size = (static_cast<uint64_t>(old_pages) + grow_pages) * Wasm_Page_Size;
+    if (new_size > std::numeric_limits<size_t>::max() || new_size > memory->bytes.max_size()) {
+        return UINT32_MAX;
+    }
+    try {
+        memory->bytes.resize(static_cast<size_t>(new_size), 0U);
+    } catch (const std::bad_alloc &) {
+        return UINT32_MAX;
+    } catch (const std::length_error &) {
+        return UINT32_MAX;
+    }
+    memory->RefreshBounds();
+    return old_pages;
+}
+
+inline bool EmitMemory(std::vector<uint8_t> &out, const std::unique_ptr<LinearMemory> &memory, const Instruction &instr) {
+    if (memory == nullptr || instr.index != 0U) {
+        std::cout << "invalid memory index or missing memory\n";
+        return false;
+    }
+
+    // Handle memory-related MEMORY_SIZE instructions
+    if (instr.opcode == vb::OPCode::MEMORY_SIZE) {
+        vb::MovRegisterImm(out, 16U,
+                           reinterpret_cast<uint64_t>(&memory->byte_size)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        vb::LdrRegisterFromBase(out, 1U, 16U, 0U);
+        vb::MovRegisterImm(out, 2U, Wasm_Page_Size);
+        vb::DivRegister(out, 1U, 1U, 2U, true, false);
+        vb::PushStack(out);
+    } else {
+        // Handle memory-related MEMORY_GROW instructions
+        vb::LdrRegisterFromStack(out, 1U, 0U, false);
+
+        // save registers before calling GrowLinearMemory
+        vb::SaveRegister(out, 0U);
+        vb::SaveRegister(out, 30U);
+
+        vb::MovRegisterImm(out, 0U,
+                           reinterpret_cast<uint64_t>(memory.get())); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        vb::MovRegisterImm(out, 16U,
+                           reinterpret_cast<uint64_t>(&GrowLinearMemory)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        vb::BlrRegister(out, 16U);           // call helper function GrowLinearMemory with arguments in x0 and x1, return value in x0
+        vb::MovRegister(out, 1U, 0U, false); // copy return value from x0 to x1
+
+        // restore registers after calling GrowLinearMemory
+        vb::RestoreRegister(out, 30U);
+        vb::RestoreRegister(out, 0U);
+
+        vb::StrRegisterToStack(out, 1U); // store the result of GrowLinearMemory from register x1 to stack
+    }
+    return true;
+}
+
 inline void EmitAdd(std::vector<uint8_t> &out, vb::OPCode op) {
     LoadStack(out);
 
@@ -305,7 +451,7 @@ inline vb::Arm64Condition GetArm64Condition(const CondCode cc) {
 inline void EmitCondCompareSet(std::vector<uint8_t> &out, vb::OPCode op, const CondCode cc) {
     LoadStack(out);
     if (op == vb::OPCode::I32_LT_S || op == vb::OPCode::I32_GE_S || op == vb::OPCode::I32_LE_U || op == vb::OPCode::I32_EQ ||
-        op == vb::OPCode::I32_GT_U) {
+        op == vb::OPCode::I32_GT_U || op == vb::OPCode::I32_NE || op == vb::OPCode::I32_GE_U || op == vb::OPCode::I32_LE_S) {
         // cmp w1, w2
         vb::CompareRegisters(out, 1U, 2U, false);
         // cset w1, <cc>
@@ -571,9 +717,39 @@ inline std::vector<uint8_t> CompileFunctionBody(size_t module_func_idx, const Co
         case vb::OPCode::LOCAL_TEE:
             EmitLocalTee(out, instr.index);
             break;
+        case vb::OPCode::I32_LOAD:
+        case vb::OPCode::I32_LOAD8_S:
+        case vb::OPCode::I32_LOAD8_U:
+            // stack_depth must be at least 1 for a valid load instruction
+            if (stack_depth == 0U || !EmitLoad(out, module, instr)) {
+                std::cout << "invalid load operand or memory\n";
+                return {};
+            }
+            break;
+        case vb::OPCode::I32_STORE:
+        case vb::OPCode::I32_STORE8:
+        case vb::OPCode::I32_STORE16:
+            // stack_depth must be at least 2 for a valid store instruction
+            if (stack_depth < 2U || !EmitStore(out, module.memory, instr)) {
+                std::cout << "invalid i32.store operand or memory\n";
+                return {};
+            }
+            stack_depth -= 2U;
+            break;
+        case vb::OPCode::MEMORY_SIZE:
+        case vb::OPCode::MEMORY_GROW:
+            if ((instr.opcode == vb::OPCode::MEMORY_GROW && stack_depth == 0U) || !EmitMemory(out, module.memory, instr)) {
+                std::cout << "invalid memory size/grow operands\n";
+                return {};
+            }
+            if (instr.opcode == vb::OPCode::MEMORY_SIZE) {
+                ++stack_depth;
+            }
+            break;
         case vb::OPCode::I32_CONST:
         case vb::OPCode::I64_CONST:
-            vb::MovRegisterImm(out, 1U, static_cast<uint64_t>(instr.immediate));
+            vb::MovRegisterImm(
+                out, 1U, instr.opcode == vb::OPCode::I32_CONST ? static_cast<uint32_t>(instr.immediate) : static_cast<uint64_t>(instr.immediate));
             vb::PushStack(out);
             ++stack_depth;
             break;
@@ -618,6 +794,28 @@ inline std::vector<uint8_t> CompileFunctionBody(size_t module_func_idx, const Co
         case vb::OPCode::I64_GE_S:
             EmitGeS(out, instr.opcode);
             --stack_depth;
+            break;
+        case vb::OPCode::I32_GE_U:
+        case vb::OPCode::I32_LE_S:
+        case vb::OPCode::I32_NE:
+            if (stack_depth < 2U) {
+                std::cout << "insufficient comparison operands\n";
+                return {};
+            }
+            EmitCondCompareSet(out, instr.opcode,
+                               instr.opcode == vb::OPCode::I32_GE_U   ? CondCode::CS
+                               : instr.opcode == vb::OPCode::I32_LE_S ? CondCode::LE
+                                                                      : CondCode::NE);
+            --stack_depth;
+            break;
+        case vb::OPCode::I32_CLZ:
+            if (stack_depth == 0U) {
+                std::cout << "insufficient clz operands\n";
+                return {};
+            }
+            vb::LdrRegisterFromStack(out, 1U, 0U, false);
+            vb::ClzRegister(out, 1U, 1U, false);
+            vb::StrRegisterToStack(out, 1U);
             break;
         case vb::OPCode::I32_LE_U:
         case vb::OPCode::I64_LE_U:
@@ -766,6 +964,32 @@ inline std::vector<uint8_t> CompileFunctionBody(size_t module_func_idx, const Co
     return out;
 }
 
+inline void InitializeLinearMemory(const ByteReader &br, CompiledModule &module) {
+    const auto &memories = br.GetLinearMemories();
+    const auto &segments = br.GetDataSegments();
+    if (memories.empty()) {
+        return;
+    }
+
+    auto memory = std::make_unique<LinearMemory>(memories[0]);
+    const uint64_t byte_count = static_cast<uint64_t>(memory->initial) * Wasm_Page_Size;
+    if (byte_count > memory->bytes.max_size()) {
+        throw std::runtime_error("linear memory exceeds host allocation limits");
+    }
+    memory->bytes.assign(static_cast<size_t>(byte_count), 0U);
+    memory->RefreshBounds();
+    for (const DataSegment &segment : segments) {
+        const size_t offset = segment.header.init;
+        if (offset > memory->bytes.size() || segment.data.size() > memory->bytes.size() - offset) {
+            throw std::runtime_error("data segment is out of bounds");
+        }
+        if (!segment.data.empty()) {
+            std::copy(segment.data.begin(), segment.data.end(), memory->bytes.data() + offset);
+        }
+    }
+    module.memory = std::move(memory);
+}
+
 inline void BuildJITModule(const ByteReader &br, CompiledModule &module) {
     module.functions = br.GetCompiledFunctions();
     module.types = br.GetFunctionTypes();
@@ -805,6 +1029,9 @@ inline void BuildJITModule(const ByteReader &br, CompiledModule &module) {
             module.elements.push_back(fun_idx);
         }
     }
+
+    // Bind linear memory to the module
+    InitializeLinearMemory(br, module);
 
     // Compile each Code-section body, then place that machine code at the JIT
     // entry selected by the same func_index the Export section stored.
@@ -948,9 +1175,10 @@ inline bool RunAssert(const Module &module, CompiledModule &compiled) {
             }
         } else {
             // Handle the case where a Wasm trap occurred
-            const int expected_code = ExpectedTrapCode(test);
-            if (test.type != "assert_trap" || expected_code == static_cast<int>(TrapCode::None) || trap_code != expected_code) {
-                std::cout << "FAIL: " << test.act.field << " trap code " << trap_code << " expected " << expected_code << " (" << test.text << ")\n";
+            const TrapCode expected_code = ExpectedTrapCode(test);
+            if (test.type != "assert_trap" || expected_code == TrapCode::None || static_cast<int>(trap_code) != static_cast<int>(expected_code)) {
+                std::cout << "FAIL: " << test.act.field << " trap code " << trap_code << " expected " << static_cast<int>(expected_code) << " ("
+                          << test.text << ")\n";
                 res = false;
             } else {
                 std::cout << "PASS: " << test.act.field << " trapped " << test.text << '\n';
@@ -997,6 +1225,7 @@ inline int RunWasmJson(const std::string &json_path) {
         std::cout << "json path is empty" << '\n';
         return 1;
     }
+    std::cout << "********************** Parsing json file ======> " << json_path << std::endl;
     const Commands cmd = ReadJson(json_path);
     return RunWasmCommands(cmd) ? 0 : 1;
 }

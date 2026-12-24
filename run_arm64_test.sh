@@ -5,7 +5,7 @@ usage() {
     printf 'Usage:\n' >&2
     printf '  %s all\n' "$0" >&2
     printf '  %s ChapterNN\n' "$0" >&2
-    printf '  %s ChapterNN input.wast\n' "$0" >&2
+    printf '  %s ChapterNN [input.wast ...]\n' "$0" >&2
 }
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,8 +21,9 @@ declare -A chapter_wast_map=(
     ["Chapter08"]="call.wast"
     ["Chapter09"]="call_indirect.wast"
     ["Chapter10"]="global.wast"
+    ["Chapter11"]="data.wast grow.wast load.wast store.wast"
 )
-chapter_order=(Chapter02 Chapter03 Chapter04 Chapter05 Chapter06 Chapter07 Chapter08 Chapter09 Chapter10)
+chapter_order=(Chapter02 Chapter03 Chapter04 Chapter05 Chapter06 Chapter07 Chapter08 Chapter09 Chapter10 Chapter11)
 
 if [[ -n "${GTEST_SOURCE_DIR:-}" ]]; then
     gtest_source_dir="$GTEST_SOURCE_DIR"
@@ -49,43 +50,100 @@ fi
 
 run_single_chapter() {
     local chapter="$1"
-    local wast_file="$2"
+    shift
+    local -a wast_files=("$@")
     local chapter_name="${chapter,,}"
     local cli_name="${chapter_name}_main"
     local chapter_dir="$root_dir/$chapter"
     local build_dir="${BUILD_DIR:-${root_dir}/build/${chapter_name}-arm64-test}"
 
-    for source in "$chapter_dir/$wast_file" "$chapter_dir/${chapter_name}_main.cpp" "$shared_test_src"; do
+    if [[ ${#wast_files[@]} -eq 0 ]]; then
+        printf 'No WAST test sets specified for %s\n' "$chapter" >&2
+        return 1
+    fi
+
+    for wast_file in "${wast_files[@]}"; do
+        if [[ ! -f "$chapter_dir/$wast_file" ]]; then
+            printf 'Required test file not found: %s\n' "$chapter_dir/$wast_file" >&2
+            return 1
+        fi
+    done
+    for source in "$chapter_dir/${chapter_name}_main.cpp" "$shared_test_src"; do
         if [[ ! -f "$source" ]]; then
             printf 'Required source not found: %s\n' "$source" >&2
-            exit 1
+            return 1
         fi
     done
 
-    mkdir -p "$build_dir"
-    build_dir="$(cd "$build_dir" && pwd)"
-    wast2json "$chapter_dir/$wast_file" -o "$build_dir/test.json"
+    if ! mkdir -p "$build_dir"; then
+        printf 'Failed to create build directory: %s\n' "$build_dir" >&2
+        return 1
+    fi
+    if ! build_dir="$(cd "$build_dir" && pwd)"; then
+        printf 'Failed to resolve build directory: %s\n' "$build_dir" >&2
+        return 1
+    fi
 
-    "$aarch64_cxx" \
+    if ! "$aarch64_cxx" \
         -std=c++17 -Wall -Wextra -O0 -g \
         "$chapter_dir/${chapter_name}_main.cpp" \
-        -o "$build_dir/$cli_name"
+        -o "$build_dir/$cli_name"; then
+        printf 'Failed to compile %s\n' "$chapter_dir/${chapter_name}_main.cpp" >&2
+        return 1
+    fi
 
-    "$aarch64_cxx" \
+    if ! "$aarch64_cxx" \
         -std=c++17 -Wall -Wextra -O0 -g -pthread \
         -I"$gtest_source_dir/googletest/include" \
         -I"$gtest_source_dir/googletest" \
         "$shared_test_src" \
         "$gtest_source_dir/googletest/src/gtest-all.cc" \
         "$gtest_source_dir/googletest/src/gtest_main.cc" \
-        -o "$build_dir/wasm_${chapter_name}_test"
+        -o "$build_dir/wasm_${chapter_name}_test"; then
+        printf 'Failed to compile shared tests for %s\n' "$chapter" >&2
+        return 1
+    fi
 
-    (
-        cd "$build_dir"
-        export WASM_TEST_JSON="$build_dir/test.json"
-        "$qemu_aarch64" -L "$aarch64_sysroot" "$build_dir/$cli_name"
-        "$qemu_aarch64" -L "$aarch64_sysroot" "$build_dir/wasm_${chapter_name}_test"
-    )
+    local suite_failed=0
+    local passed_suites=0
+    local failed_suites=0
+    local -a suite_summary=()
+    for wast_file in "${wast_files[@]}"; do
+        local suite_name="${wast_file%.wast}"
+        local json_path="$build_dir/$suite_name.json"
+        printf '%s\n' "--- $chapter: $wast_file ---"
+        if ! wast2json "$chapter_dir/$wast_file" -o "$json_path"; then
+            printf 'Failed to convert %s to JSON\n' "$wast_file" >&2
+            suite_failed=1
+            failed_suites=$((failed_suites + 1))
+            suite_summary+=("$wast_file: FAIL (WAST conversion)")
+            continue
+        fi
+
+        if ! (
+            cd "$build_dir"
+            export WASM_TEST_JSON="$json_path"
+            "$qemu_aarch64" -L "$aarch64_sysroot" "$build_dir/$cli_name" &&
+                "$qemu_aarch64" -L "$aarch64_sysroot" "$build_dir/wasm_${chapter_name}_test"
+        ); then
+            printf '*** %s (%s) failed ***\n' "$chapter" "$wast_file" >&2
+            suite_failed=1
+            failed_suites=$((failed_suites + 1))
+            suite_summary+=("$wast_file: FAIL")
+        else
+            passed_suites=$((passed_suites + 1))
+            suite_summary+=("$wast_file: PASS")
+        fi
+    done
+
+    printf '\n=== %s Test Suite Summary ===\n' "$chapter"
+    for result in "${suite_summary[@]}"; do
+        printf '%s\n' "$result"
+    done
+    printf 'Total: %d, Passed: %d, Failed: %d\n' \
+        "${#wast_files[@]}" "$passed_suites" "$failed_suites"
+
+    return "$suite_failed"
 }
 
 if [[ $# -eq 1 && "$1" == "all" ]]; then
@@ -93,8 +151,9 @@ if [[ $# -eq 1 && "$1" == "all" ]]; then
     passed_chapters=()
     chapter_summary=()
     for chapter in "${chapter_order[@]}"; do
-        printf '=== Running %s (%s) ===\n' "$chapter" "${chapter_wast_map[$chapter]}"
-        if ! run_single_chapter "$chapter" "${chapter_wast_map[$chapter]}"; then
+        read -r -a wast_files <<< "${chapter_wast_map[$chapter]}"
+        printf '=== Running %s (%s) ===\n' "$chapter" "${wast_files[*]}"
+        if ! run_single_chapter "$chapter" "${wast_files[@]}"; then
             failed_chapters+=("$chapter")
             chapter_summary+=("$chapter: FAIL")
             printf '*** %s failed ***\n' "$chapter" >&2
@@ -123,12 +182,13 @@ if [[ $# -eq 1 && "$1" =~ ^Chapter[0-9]+$ ]]; then
         printf 'No default .wast mapping for %s\n' "$chapter" >&2
         exit 1
     fi
-    run_single_chapter "$chapter" "${chapter_wast_map[$chapter]}"
+    read -r -a wast_files <<< "${chapter_wast_map[$chapter]}"
+    run_single_chapter "$chapter" "${wast_files[@]}"
     exit 0
 fi
 
-if [[ $# -eq 2 && "$1" =~ ^Chapter[0-9]+$ ]]; then
-    run_single_chapter "$1" "$2"
+if [[ $# -ge 2 && "$1" =~ ^Chapter[0-9]+$ ]]; then
+    run_single_chapter "$@"
     exit 0
 fi
 

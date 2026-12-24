@@ -52,3 +52,14 @@ i32/i64 globals, and module move/isolation.
 The existing Chapter10 CI step runs these tests.
 
 ## References
+
+AArch64 调用约定通常指 AAPCS64：它规定函数调用时参数放在哪些寄存器、返回值如何传递，以及哪些寄存器由调用者或被调用者保存。
+- 整数/指针参数通常依次放在 x0–x7；w0–w7 是这些寄存器的低 32 位视图，用于 i32 等 32 位值。
+- 整数或指针返回值通常放在 x0；32 位返回值放在 w0。
+- bl/blr 会把返回地址写入 x30（link register）。如果当前代码之后还要返回到自己的调用者，就必须先保存原来的 x30。
+- x0–x18 大多是 caller-saved（调用者若还需要原值，应自行保存）；x19–x28 是 callee-saved（被调用函数负责保持）。x16/- x17 是调用过程临时寄存器，适合放间接调用目标地址。
+- 使用 sp 时需遵守 16 字节对齐要求。
+
+两份 Arm 官方资料：
+- 入门说明（较易读）：[Arm — Procedure Call Standard](https://developer.arm.com/documentation/ihi0062/latest)。用简短示例介绍 PCS 和寄存器传参，适合先建立整体概念，再查规范。
+- 规范原文（权威、细节完整）：[AAPCS64 — Procedure Call Standard for the Arm 64-bit Architecture](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst。重点看通用寄存器、参数传递与返回值、栈约定等章节。它是你需要核对 x0–x7、x30、caller-saved/callee-saved 和 sp 对齐规则时的首选依据。
