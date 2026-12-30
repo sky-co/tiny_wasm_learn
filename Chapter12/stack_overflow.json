@@ -1,0 +1,4 @@
+{"source_filename": "/home/q491938/work_space/tiny_wasm_learn/Chapter12/stack_overflow.wast",
+ "commands": [
+  {"type": "module", "line": 1, "filename": "stack_overflow.0.wasm"}, 
+  {"type": "assert_exhaustion", "line": 20, "action": {"type": "invoke", "field": "exhaust", "args": []}, "text": "call stack exhausted", "expected": []}]}

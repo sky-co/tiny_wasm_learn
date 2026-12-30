@@ -1,0 +1,31 @@
+Compile
+
+## Convert stack_overflow.wast to wasm and json with wast2json
+wast2json: https://github.com/WebAssembly/wabt/blob/main/docs/wast2json.md
+
+```shell
+$ wast2json stack_overflow.wast -o stack_overflow.json
+```
+
+```shell
+$ wasm-objdump -d -x stack_overflow.0.wasm
+```
+
+## Debug with aarch64-linux
+```shell
+$ aarch64-linux-gnu-g++ -std=c++17 -Wall -Wextra -O0 -g chapter12_main.cpp -o stack_overflow
+$ qemu-aarch64 -L /usr/aarch64-linux-gnu ./stack_overflow
+
+$ qemu-aarch64 -g 2345 -L /usr/aarch64-linux-gnu ./stack_overflow
+vscode debug(F5)
+```
+
+### Build and test from the repository root
+```shell
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+ctest --test-dir build --output-on-failure -R chapter12_arm64_gtest
+```
+
+## Tips
+
+## References

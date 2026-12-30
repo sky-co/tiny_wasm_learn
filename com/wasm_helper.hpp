@@ -58,6 +58,9 @@ inline TrapCode ExpectedTrapCode(const Function &test) {
     if (test.text == "out of bounds memory access") {
         return TrapCode::MemoryOutOfBounds;
     }
+    if (test.text == "call stack exhausted") {
+        return TrapCode::StackOverflow;
+    }
     return TrapCode::None;
 }
 

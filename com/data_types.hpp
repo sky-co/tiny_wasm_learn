@@ -196,5 +196,6 @@ enum class TrapCode : int {
     TableOutOfBounds = 3,
     TypeMismatch = 4,
     MemoryOutOfBounds = 5,
-    Unreachable = 6
+    StackOverflow = 6,
+    Unreachable = 7
 };
